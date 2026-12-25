@@ -12,7 +12,7 @@ rem ==========================================================================
 setlocal
 cd /d "%~dp0"
 set "URL=http://localhost:8501"
-set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%USERPROFILE%\.local\bin;%PATH%"
+set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%LOCALAPPDATA%\Microsoft\WinGet\Packages\astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe;%USERPROFILE%\.local\bin;%PATH%"
 
 if /i "%~1"=="--setup" goto uv
 
