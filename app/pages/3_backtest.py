@@ -11,7 +11,7 @@ import streamlit as st
 from mlfx.backtest import BacktestConfig
 from mlfx.paths import list_model_dirs, list_symbol_files
 from mlfx.pipeline import backtest_chart_html, backtest_model
-from mlfx.ui import format_metrics, page_setup, parse_int_list, rel, show_chart
+from mlfx.ui import format_metrics, metrics_table, page_setup, parse_int_list, rel, show_chart
 
 page_setup("Backtest", "📊")
 st.title("3 · Backtest modelu")
@@ -73,12 +73,19 @@ if state:
     run = state["run"]
     metrics = format_metrics(run.result.metrics)
     test_row = "test (out of sample)" if "test (out of sample)" in metrics.index else metrics.index[0]
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Test: zisk (pips)", f"{metrics.loc[test_row, 'zisk (pips)']:,.0f}")
-    c2.metric("Test: profit factor", f"{metrics.loc[test_row, 'profit factor']:.2f}")
-    c3.metric("Test: úspěšnost", f"{metrics.loc[test_row, 'úspěšnost %']:.1f} %")
-    c4.metric("Test: obchodů", f"{metrics.loc[test_row, 'obchodů']:,.0f}")
-    st.dataframe(metrics, width="stretch")
+    m = metrics.loc[test_row]
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    c1.metric("Test: zisk (pips)", f"{m['zisk (pips)']:,.0f}")
+    c2.metric("Test: profit factor", f"{m['profit factor']:.2f}")
+    c3.metric("Test: úspěšnost", f"{m['úspěšnost %']:.1f} %")
+    c4.metric("Test: obchodů", f"{m['obchodů']:,.0f}")
+    c5.metric("Test: max. drawdown", f"{m['max. drawdown %']:.2f} %", help="V % předchozího maxima účtu, bez páky.")
+    c6.metric("Test: Sharpe", f"{m['Sharpe']:.2f}")
+    table = metrics_table(run.result.metrics)
+    st.dataframe(
+        table, width="stretch", height=35 * (len(table) + 1) + 3,
+        column_config={"co to je": st.column_config.TextColumn(width="large")},
+    )  # fmt: skip
     show_chart(state["html"], height=520 + 150 + 110, download_name=f"backtest_{state['name']}.html")
     trades = run.result.trades
     with st.expander(f"Obchody ({len(trades):,})"):

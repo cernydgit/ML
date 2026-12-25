@@ -160,28 +160,78 @@ def run_backtest(
     return BacktestResult(trades, equity, metrics)
 
 
-def _segment_metrics(trades: pd.DataFrame, equity: pd.Series, close: pd.Series, pip: float) -> dict:
+def _max_streak(mask: np.ndarray) -> int:
+    best = run = 0
+    for m in mask:
+        run = run + 1 if m else 0
+        best = max(best, run)
+    return best
+
+
+def _segment_metrics(trades: pd.DataFrame, equity: pd.Series, close: pd.Series, pip: float, lo: int = 0) -> dict:
+    """Metriky jedné části. Procenta jsou vůči účtu bez páky: jedna pozice = nominál rovný ceně na začátku části."""
     pips = trades["pips"].to_numpy()
     wins, losses = pips[pips > 0], pips[pips < 0]
-    eq = equity.to_numpy()
-    if len(eq):
-        eq = eq - eq[0]
-        drawdown = float(np.max(np.maximum.accumulate(eq) - eq))
-        daily = equity.groupby(equity.index.normalize()).last().diff().dropna()
-        sharpe = float(daily.mean() / daily.std() * np.sqrt(260)) if len(daily) > 2 and daily.std() > 0 else np.nan
-        buy_hold = float((close.iloc[-1] - close.iloc[0]) / pip)
-    else:
-        drawdown, sharpe, buy_hold = np.nan, np.nan, np.nan
+    n_bars = len(equity)
+    out = dict.fromkeys(
+        ["return_%", "annual_return_%", "max_drawdown_pips", "max_drawdown_%", "max_dd_days", "calmar", "sharpe",
+         "sortino", "exposure_%", "buy_hold_pips"],
+        np.nan,
+    )  # fmt: skip
+    if n_bars:
+        eq = equity.to_numpy() - equity.iloc[0]
+        peak = np.maximum.accumulate(eq)
+        out["max_drawdown_pips"] = float(np.max(peak - eq))
+        capital = 100.0 + eq * pip / float(close.iloc[0]) * 100.0  # účet v % počátečního stavu
+        cap_peak = np.maximum.accumulate(capital)
+        out["max_drawdown_%"] = float(np.max((cap_peak - capital) / cap_peak) * 100.0)
+        out["return_%"] = float(capital[-1] - 100.0)
+        # nejdelší drawdown: od posledního maxima do návratu nad něj (nebo do konce části)
+        times = equity.index.as_unit("s").asi8
+        last_peak = np.maximum.accumulate(np.where(eq >= peak, np.arange(n_bars), 0))
+        out["max_dd_days"] = float(np.max(times - times[last_peak]) / 86400.0)
+        years = (times[-1] - times[0]) / (365.25 * 86400.0)
+        if years > 0:
+            out["annual_return_%"] = out["return_%"] / years
+            if out["max_drawdown_%"] > 0:
+                out["calmar"] = out["annual_return_%"] / out["max_drawdown_%"]
+        daily = pd.Series(capital, index=equity.index).groupby(equity.index.normalize()).last().diff().dropna()
+        if len(daily) > 2:
+            if daily.std() > 0:
+                out["sharpe"] = float(daily.mean() / daily.std() * np.sqrt(260))
+            downside = np.sqrt(np.mean(np.minimum(daily.to_numpy(), 0.0) ** 2))
+            if downside > 0:
+                out["sortino"] = float(daily.mean() / downside * np.sqrt(260))
+        held = np.zeros(n_bars, bool)
+        for e, x in zip(trades["entry_idx"].to_numpy() - lo, trades["exit_idx"].to_numpy() - lo, strict=True):
+            held[max(e, 0) : max(min(x, n_bars), 0)] = True
+        out["exposure_%"] = float(100.0 * held.mean())
+        out["buy_hold_pips"] = float((close.iloc[-1] - close.iloc[0]) / pip)
+    avg_win = float(wins.mean()) if len(wins) else np.nan
+    avg_loss = float(losses.mean()) if len(losses) else np.nan
     return {
         "trades": int(len(pips)),
         "total_pips": float(pips.sum()),
         "avg_pips": float(pips.mean()) if len(pips) else np.nan,
         "win_rate_%": float(100 * len(wins) / len(pips)) if len(pips) else np.nan,
         "profit_factor": float(wins.sum() / -losses.sum()) if len(losses) and losses.sum() < 0 else np.nan,
-        "max_drawdown_pips": drawdown,
-        "sharpe": sharpe,
+        "avg_win_pips": avg_win,
+        "avg_loss_pips": avg_loss,
+        "payoff": avg_win / -avg_loss if len(wins) and len(losses) else np.nan,
+        "max_loss_streak": _max_streak(pips < 0),
+        "avg_hold_bars": float((trades["exit_idx"] - trades["entry_idx"]).mean()) if len(pips) else np.nan,
+        "return_%": out["return_%"],
+        "annual_return_%": out["annual_return_%"],
+        "max_drawdown_pips": out["max_drawdown_pips"],
+        "max_drawdown_%": out["max_drawdown_%"],
+        "max_dd_days": out["max_dd_days"],
+        "recovery_factor": float(pips.sum() / out["max_drawdown_pips"]) if out["max_drawdown_pips"] > 0 else np.nan,
+        "calmar": out["calmar"],
+        "sharpe": out["sharpe"],
+        "sortino": out["sortino"],
+        "exposure_%": out["exposure_%"],
         "long_%": float(100 * (trades["direction"] > 0).mean()) if len(pips) else np.nan,
-        "buy_hold_pips": buy_hold,
+        "buy_hold_pips": out["buy_hold_pips"],
     }
 
 
@@ -194,7 +244,7 @@ def compute_metrics(
         if hi <= lo:
             continue
         rows[part] = _segment_metrics(
-            trades[trades["segment"] == part], equity.iloc[lo:hi], df["close"].iloc[lo:hi], pip
+            trades[trades["segment"] == part], equity.iloc[lo:hi], df["close"].iloc[lo:hi], pip, lo
         )
     rows["all"] = _segment_metrics(trades, equity, df["close"], pip)
     return pd.DataFrame(rows).T

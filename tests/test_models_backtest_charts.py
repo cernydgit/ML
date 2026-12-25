@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 import torch
 
-from mlfx.backtest import BacktestConfig, run_backtest
+from mlfx.backtest import BacktestConfig, _segment_metrics, run_backtest
 from mlfx.charts import Pane, Series, learning_curve_figure, price_chart_html
 from mlfx.dataset import Splits
 from mlfx.models import MODEL_KINDS, ModelConfig, build_model, compute_loss, output_to_signal, softsign_profit_loss
@@ -104,7 +104,29 @@ def test_metrics_by_segment():
     assert m.loc[["train", "val", "test"], "trades"].sum() == m.loc["all", "trades"]
     assert m.loc["all", "total_pips"] == pytest.approx(res.trades["pips"].sum())
     assert (m["max_drawdown_pips"] >= 0).all()
+    assert ((m["max_drawdown_%"] >= 0) & (m["max_drawdown_%"] <= 100)).all()
+    assert ((m["exposure_%"] > 0) & (m["exposure_%"] <= 100)).all()
+    assert m.loc["all", "payoff"] == pytest.approx(m.loc["all", "avg_win_pips"] / -m.loc["all", "avg_loss_pips"])
     assert set(res.trades["segment"]) <= {"train", "val", "test"}
+
+
+def test_drawdown_percent_and_streaks_by_hand():
+    idx = pd.date_range("2024-01-01", periods=4, freq="15min", name="time")
+    equity = pd.Series([0.0, 100.0, 50.0, 150.0], index=idx)  # pips
+    close = pd.Series([1.0, 1.01, 1.005, 1.015], index=idx)
+    trades = pd.DataFrame(
+        {"pips": [100.0, -20.0, -30.0, 100.0], "direction": [1, -1, 1, 1], "entry_idx": [0, 1, 2, 2],
+         "exit_idx": [1, 2, 3, 3]}
+    )  # fmt: skip
+    m = _segment_metrics(trades, equity, close, PIP)
+    assert m["max_drawdown_pips"] == 50
+    assert m["max_drawdown_%"] == pytest.approx(0.5 / 101 * 100)  # účet 100 % → 101 % → 100,5 %
+    assert m["return_%"] == pytest.approx(1.5)
+    assert m["max_dd_days"] == pytest.approx(15 / 1440)  # pod maximem jen jednu svíčku
+    assert m["max_loss_streak"] == 2
+    assert m["payoff"] == pytest.approx(100 / 25)
+    assert m["recovery_factor"] == pytest.approx(150 / 50)
+    assert m["exposure_%"] == pytest.approx(75)
 
 
 def test_backtest_length_mismatch():
@@ -154,3 +176,17 @@ def test_learning_curve_figure():
     fig = learning_curve_figure(hist)
     names = {t.name for t in fig.data}
     assert {"train loss", "val loss", "hit rate %"} <= names
+
+
+def test_metrics_table_has_every_metric_with_explanation():
+    from mlfx.ui import METRIC_LABELS, metrics_table
+
+    rng = np.random.default_rng(3)
+    df = make_bars(close=1 + np.cumsum(rng.normal(0, 1e-4, 300)))
+    sig = np.sign(rng.normal(size=300)) * 0.5
+    res = run_backtest(df, sig, BacktestConfig(), PIP, Splits.from_fractions(300, 0.6, 0.2))
+    assert list(res.metrics.columns) == list(METRIC_LABELS)  # pořadí popisků odpovídá metrikám
+    table = metrics_table(res.metrics)
+    parts = ["train (učení)", "val (early stopping)", "test (out of sample)", "celkem"]
+    assert list(table.columns) == [*parts, "co to je"]
+    assert table.loc["max. drawdown %", "co to je"].startswith("Největší pokles účtu")
