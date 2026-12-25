@@ -54,7 +54,7 @@ def test_full_pipeline(generated):
     sig_mem = predict_signal(result.model, result.meta, df)
     np.testing.assert_allclose(sig_saved, sig_mem, equal_nan=True, rtol=1e-5, atol=1e-6)
     assert np.isnan(sig_saved[:50]).all() and np.isfinite(sig_saved[-100:]).all()
-    assert np.nanmax(np.abs(sig_saved)) < 1  # softsign
+    assert np.nanmax(np.abs(sig_saved)) <= 3  # tanh (±1) · škálování volatilitou (max 3)
 
     run = backtest_model(result.model_dir, BacktestConfig(threshold=0.0), device="cpu")
     assert list(run.result.metrics.index) == ["train", "val", "test", "all"]

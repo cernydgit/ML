@@ -50,7 +50,7 @@ PIP = 0.0001
 
 
 def bt(df, signal, **kw):
-    cfg = BacktestConfig(**{"threshold": 0.1, "max_positions": 1, "spread_pips": 0.0, **kw})
+    cfg = BacktestConfig(**{"threshold": 0.1, "max_positions": 1, "spread_pips": 0.0, "sizing": "threshold", **kw})
     return run_backtest(df, np.asarray(signal, dtype=float), cfg, PIP)
 
 
@@ -92,6 +92,38 @@ def test_exit_on_weak_signal_and_max_hold():
     assert weak.trades[["entry_idx", "exit_idx"]].values.tolist() == [[1, 3]]
     held = bt(df, [0.5] + [0.0] * 9, max_hold=2)
     assert held.trades[["entry_idx", "exit_idx"]].values.tolist() == [[1, 3]]
+
+
+def prop(df, signal, **kw):
+    return bt(df, signal, **{"sizing": "proportional", **kw})
+
+
+def test_proportional_position_pnl_by_hand():
+    close = [1.0000, 1.0010, 1.0020, 1.0030, 1.0040, 1.0050]
+    open_ = [1.0000, 1.0005, 1.0015, 1.0025, 1.0035, 1.0045]
+    res = prop(make_bars(close, open_), [0.5, 0.5, 0.0, 0, 0, 0])
+    # signál svíčky 0 → vstup na open[1], signál 2 = 0 → výstup na open[3]; pozice 0.5
+    assert res.trades[["entry_idx", "exit_idx", "direction"]].values.tolist() == [[1, 3, 1]]
+    assert res.trades["pips"].iloc[0] == pytest.approx(0.5 * (1.0025 - 1.0005) / PIP)
+    assert res.equity_pips.iloc[-1] == pytest.approx(res.trades["pips"].sum())
+
+
+def test_proportional_costs_half_spread_per_unit_of_turnover():
+    flat = make_bars([1.0] * 6)
+    res = prop(flat, [1.0, -1.0, 0.0, 0, 0, 0], spread_pips=2.0)
+    # 0→1 (1 pip), 1→−1 (2 pipy), −1→0 (1 pip): každý obchod tam a zpět = jeden spread
+    assert res.trades["pips"].tolist() == pytest.approx([-2.0, -2.0])
+    assert res.equity_pips.iloc[-1] == pytest.approx(-4.0)
+    resized = prop(flat, [1.0, 0.5, 0.5, 0.5, 0.5, 0.5], spread_pips=2.0)
+    assert resized.trades["pips"].tolist() == pytest.approx([-(1.0 + 0.5 + 0.5)])  # vstup, zmenšení, výstup
+
+
+def test_proportional_threshold_and_size_cap():
+    rising = make_bars(np.linspace(1.0, 1.005, 6))
+    assert prop(rising, [0.05] * 6).trades.empty  # pod prahem = bez pozice
+    capped = prop(rising, [5.0] * 6, max_positions=2)
+    uncapped_unit = prop(rising, [1.0] * 6)
+    assert capped.trades["pips"].iloc[0] == pytest.approx(2 * uncapped_unit.trades["pips"].iloc[0])
 
 
 def test_metrics_by_segment():

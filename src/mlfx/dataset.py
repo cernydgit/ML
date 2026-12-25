@@ -110,10 +110,34 @@ def window_valid_mask(features: np.ndarray, window: int) -> np.ndarray:
     return mask
 
 
-def sample_indices(valid: np.ndarray, target: np.ndarray, splits: Splits, part: str, horizon: int) -> np.ndarray:
-    """Indexy svíček (konců oken) pro danou část; cíl musí ležet celý uvnitř části."""
+def ewma_volatility(close: np.ndarray, span: int) -> np.ndarray:
+    """Kauzální odhad směrodatné odchylky 1svíčkového log-výnosu (EWMA): hodnota v t používá jen data do close[t]."""
+    close = np.asarray(close, dtype=np.float64)
+    r = np.diff(np.log(close), prepend=np.nan)
+    var = pd.Series(r * r).ewm(span=max(int(span), 2), min_periods=max(int(span) // 2, 2)).mean().to_numpy()
+    return np.sqrt(var)
+
+
+VOL_FACTOR_CAP = 3.0
+
+
+def vol_factor(sigma: np.ndarray, sigma_ref: float, cap: float = VOL_FACTOR_CAP) -> np.ndarray:
+    """Násobek velikosti pozice σ_ref / σ_t (v klidu větší, v divokém trhu menší), omezený na [0, cap]."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f = sigma_ref / np.asarray(sigma, dtype=np.float64)
+    return np.clip(np.where(np.isfinite(f), f, np.nan), 0.0, cap)
+
+
+def sample_indices(
+    valid: np.ndarray, target: np.ndarray, splits: Splits, part: str, horizon: int, stride: int = 1
+) -> np.ndarray:
+    """Indexy svíček (konců oken) pro danou část; cíl musí ležet celý uvnitř části.
+
+    ``stride`` > 1 bere jen každou ``stride``-tou svíčku – se ``stride = horizon`` se cíle sousedních
+    vzorků nepřekrývají a vzorky jsou (skoro) nezávislé.
+    """
     lo, hi = splits.bounds(part)
-    t = np.arange(lo, max(lo, hi - horizon))
+    t = np.arange(lo, max(lo, hi - horizon), max(int(stride), 1))
     t = t[valid[t]]
     return t[~np.isnan(target[t])]
 
@@ -126,6 +150,7 @@ def prepare_arrays(
     horizon: int,
     scaler: Standardizer | None = None,
     target_scale: float | None = None,
+    stride: int = 1,
 ) -> dict:
     """Standardizuje featury a cíl (statistiky jen z train části) a vrátí indexy vzorků pro části."""
     x = features.to_numpy(dtype=np.float64)
@@ -133,7 +158,7 @@ def prepare_arrays(
         scaler = Standardizer.fit(x[: splits.train_end])
     xs = scaler.transform(x)
     valid = window_valid_mask(xs, window)
-    idx = {p: sample_indices(valid, target, splits, p, horizon) for p in ("train", "val", "test")}
+    idx = {p: sample_indices(valid, target, splits, p, horizon, stride) for p in ("train", "val", "test")}
     if target_scale is None:
         tr = target[idx["train"]]
         target_scale = float(np.std(tr)) if len(tr) > 1 and np.std(tr) > 0 else 1.0

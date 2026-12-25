@@ -14,10 +14,19 @@ import numpy as np
 import pandas as pd
 import torch
 
-from .dataset import TARGETS, Splits, Standardizer, make_target, prepare_arrays, window_valid_mask
+from .dataset import (
+    TARGETS,
+    Splits,
+    Standardizer,
+    ewma_volatility,
+    make_target,
+    prepare_arrays,
+    vol_factor,
+    window_valid_mask,
+)
 from .features import DEFAULT_FEATURES, compute_features, parse_features
-from .models import LOSSES, ModelConfig, build_model, compute_loss, output_to_signal
-from .mt4 import read_mt4_csv
+from .models import LOSSES, POSITION_LOSSES, ModelConfig, build_model, compute_loss, output_to_signal
+from .mt4 import infer_digits, pip_size, read_mt4_csv
 
 
 @dataclass
@@ -25,11 +34,19 @@ class TrainConfig:
     symbol_file: str = ""
     features: list[str] = field(default_factory=lambda: list(DEFAULT_FEATURES))
     window: int = 32
-    horizon: int = 8
+    horizon: int = 1
     target: str = "return"
-    loss: str = "profit"
+    loss: str = "sharpe"
     cost: float = 0.05
     """Penalizace velikosti pozice u ztráty *profit* (v jednotkách odchylky cíle)."""
+    spread_pips: float = 1.0
+    """Spread pro ztrátu *sharpe*: obrat pozice o 1 stojí půl spreadu (tam a zpět = celý spread)."""
+    vol_scale: bool = True
+    """Škálovat velikost pozice volatilitou: pozice = signál · σ_ref / σ_t (σ_t = EWMA odchylka výnosů)."""
+    vol_span: int = 96
+    """Délka EWMA okna pro odhad volatility (svíček)."""
+    sample_stride: int = 0
+    """Krok mezi vzorky: 0 = automaticky (= horizont, cíle se nepřekrývají), 1 = každá svíčka."""
     model: ModelConfig = field(default_factory=ModelConfig)
     epochs: int = 40
     batch_size: int = 1024
@@ -50,7 +67,20 @@ class TrainConfig:
             raise ValueError(f"target musí být jeden z {TARGETS}")
         if self.loss not in LOSSES:
             raise ValueError(f"loss musí být jeden z {LOSSES}")
+        if self.loss in POSITION_LOSSES and self.target != "return":
+            raise ValueError(f"Ztráta '{self.loss}' potřebuje cíl 'return' (výnos pozice).")
+        if self.sample_stride < 0 or self.vol_span < 2:
+            raise ValueError("sample_stride musí být ≥ 0 a vol_span ≥ 2.")
         parse_features(self.features)
+
+    @property
+    def stride(self) -> int:
+        return self.sample_stride or self.horizon
+
+    @property
+    def uses_vol_scale(self) -> bool:
+        """Škálování volatilitou se týká jen ztrát, kde výstup je pozice."""
+        return self.vol_scale and self.loss in POSITION_LOSSES
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -61,6 +91,11 @@ class TrainConfig:
     def from_dict(cls, d: dict) -> TrainConfig:
         d = dict(d)
         d["model"] = ModelConfig(**d.get("model", {}))
+        # modely uložené před zavedením těchto voleb: chovat se jako dřív
+        d.setdefault("vol_scale", False)
+        d.setdefault("sample_stride", 1)
+        d.setdefault("loss", "profit")
+        d.setdefault("horizon", 8)
         return cls(**d)
 
 
@@ -97,7 +132,15 @@ def load_bars(symbol_file: str | Path, max_bars: int = 0) -> pd.DataFrame:
     return df.iloc[-max_bars:] if max_bars and max_bars < len(df) else df
 
 
-def _batches(idx: np.ndarray, batch_size: int, shuffle: bool, rng: np.random.Generator):
+def _batches(idx: np.ndarray, batch_size: int, shuffle: bool, rng: np.random.Generator, contiguous: bool = False):
+    """Dávky indexů. ``contiguous`` (ztráta sharpe): souvislé úseky po sobě jdoucích vzorků, zamíchá se
+    jen pořadí úseků – uvnitř úseku musí zůstat časová posloupnost kvůli obratu pozice."""
+    if contiguous:
+        chunks = [idx[i : i + batch_size] for i in range(0, len(idx), batch_size)]
+        chunks = [c for c in chunks if len(c) > 1]
+        for k in rng.permutation(len(chunks)) if shuffle else range(len(chunks)):
+            yield chunks[k]
+        return
     order = rng.permutation(idx) if shuffle else idx
     for i in range(0, len(order), batch_size):
         yield order[i : i + batch_size]
@@ -128,9 +171,17 @@ def train(
 
     specs = parse_features(cfg.features)
     feats = compute_features(df, specs)
-    target = make_target(df["close"].to_numpy(), cfg.horizon, cfg.target)
+    close = df["close"].to_numpy(dtype=np.float64)
+    target = make_target(close, cfg.horizon, cfg.target)
     splits = Splits.from_fractions(len(df), cfg.train_frac, cfg.val_frac)
-    arr = prepare_arrays(feats, target, splits, cfg.window, cfg.horizon)
+    size = np.ones(len(df))
+    vol_ref = None
+    if cfg.uses_vol_scale:
+        sigma = ewma_volatility(close, cfg.vol_span)
+        vol_ref = float(np.nanmedian(sigma[: splits.train_end]))
+        size = vol_factor(sigma, vol_ref)
+        target = target * size  # výnos skutečné (škálované) pozice; kde σ ještě není, vzorek vypadne (NaN)
+    arr = prepare_arrays(feats, target, splits, cfg.window, cfg.horizon, stride=cfg.stride)
     idx_train, idx_val = arr["idx"]["train"], arr["idx"]["val"]
     if len(idx_train) < 10 or len(idx_val) < 10:
         raise ValueError(
@@ -139,6 +190,12 @@ def train(
 
     x = torch.from_numpy(arr["x"]).to(device)
     y = torch.from_numpy(arr["y"]).to(device)
+    size_t = torch.from_numpy(np.nan_to_num(size, nan=0.0).astype(np.float32)).to(device)
+    # Sharpe: polovina spreadu jako log-výnos, v jednotkách standardizovaného cíle
+    pip = pip_size(infer_digits(df["close"]))
+    half_spread = cfg.spread_pips * pip / 2 / float(np.mean(close[: splits.train_end]))
+    cost = half_spread / arr["target_scale"] if cfg.loss == "sharpe" else cfg.cost
+    contiguous = cfg.loss == "sharpe"
     windows = x.unfold(0, cfg.window, 1)  # (n-window+1, F, window), jen pohled bez kopie
 
     model = build_model(cfg.window, x.shape[1], cfg.model).to(device)
@@ -152,9 +209,10 @@ def train(
         t0 = time.perf_counter()
         model.train()
         total, count = 0.0, 0
-        for bt in _batches(idx_train, cfg.batch_size, True, rng):
-            xb, yb = _gather(windows, bt, cfg.window, device), y[torch.as_tensor(bt, device=device)]
-            loss = compute_loss(model(xb), yb, cfg.loss, cfg.cost)
+        for bt in _batches(idx_train, cfg.batch_size, True, rng, contiguous):
+            ti = torch.as_tensor(bt, device=device)
+            xb, yb = _gather(windows, bt, cfg.window, device), y[ti]
+            loss = compute_loss(model(xb), yb, cfg.loss, cost, size_t[ti])
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -162,7 +220,7 @@ def train(
             total += loss.item() * len(bt)
             count += len(bt)
 
-        val_loss, hit, edge = _evaluate(model, windows, y, idx_val, cfg, device)
+        val_loss, hit, edge = _evaluate(model, windows, y, size_t, idx_val, cfg, cost, device)
         sched.step(val_loss)
         improved = val_loss < best_loss - 1e-6
         if improved:
@@ -190,6 +248,8 @@ def train(
         "feature_columns": list(feats.columns),
         "scaler": arr["scaler"].to_dict(),
         "target_scale": arr["target_scale"],
+        "vol_ref": vol_ref,
+        "pip": pip,
         "splits": splits.to_dict(),
         "split_times": {
             "start": str(df.index[0]),
@@ -207,18 +267,18 @@ def train(
 
 
 @torch.no_grad()
-def _evaluate(model, windows, y, idx, cfg: TrainConfig, device) -> tuple[float, float, float]:
+def _evaluate(model, windows, y, size, idx, cfg: TrainConfig, cost: float, device) -> tuple[float, float, float]:
+    """Ztráta přes celou validaci najednou (u sharpe = Sharpe celé validační posloupnosti), hit rate a edge."""
     model.eval()
-    total, hits, edge, count = 0.0, 0.0, 0.0, 0
-    for bt in _batches(idx, cfg.batch_size * 4, False, np.random.default_rng()):
-        out = model(_gather(windows, bt, cfg.window, device))
-        yb = y[torch.as_tensor(bt, device=device)]
-        total += compute_loss(out, yb, cfg.loss, cfg.cost).item() * len(bt)
-        sig = output_to_signal(out, cfg.loss)
-        hits += (torch.sign(sig) == torch.sign(yb)).float().sum().item()
-        edge += (yb * sig).sum().item()
-        count += len(bt)
-    return total / count, hits / count, edge / count
+    outs = [model(_gather(windows, bt, cfg.window, device)) for bt in _batches(idx, cfg.batch_size * 4, False, None)]
+    out = torch.cat(outs)
+    ti = torch.as_tensor(idx, device=device)
+    yb = y[ti]
+    loss = compute_loss(out, yb, cfg.loss, cost, size[ti]).item()
+    sig = output_to_signal(out, cfg.loss)
+    hit = (torch.sign(sig) == torch.sign(yb)).float().mean().item()
+    edge = (yb * sig).mean().item()
+    return loss, hit, edge
 
 
 # --------------------------------------------------------------------------- ukládání
@@ -266,4 +326,8 @@ def predict_signal(model: torch.nn.Module, meta: dict, df: pd.DataFrame, batch_s
         bt = t_all[i : i + batch_size]
         out = model(_gather(windows, bt, cfg.window, device))
         signal[bt] = output_to_signal(out, cfg.loss).float().cpu().numpy()
+    if cfg.uses_vol_scale and meta.get("vol_ref"):
+        # pozice = signál · σ_ref / σ_t – stejně jako při tréninku
+        sigma = ewma_volatility(df["close"].to_numpy(dtype=np.float64), cfg.vol_span)
+        signal = signal * vol_factor(sigma, meta["vol_ref"])
     return signal

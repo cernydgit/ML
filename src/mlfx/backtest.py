@@ -9,6 +9,12 @@ Pravidla (rozšíření původního ``Graph.trade``):
 * volitelně: zavřít při slabém signálu (``exit_on_weak``) nebo po ``max_hold`` svíčkách,
 * každý obchod platí ``spread`` (v pipech), na konci se vše uzavře na posledním close
   (starý kód otevřené obchody na konci ignoroval).
+
+Režim ``sizing="proportional"`` místo toho drží pozici o velikosti signálu (např. tanh výstupu modelu
+škálovaný volatilitou), omezenou na ±``max_positions``; |signál| ≤ ``threshold`` = bez pozice. Každá
+změna velikosti platí půl spreadu za jednotku, takže obchod tam a zpět o velikosti 1 stojí jeden spread
+jako v prahovém režimu. „Obchod“ je úsek se stejným směrem pozice; jeho pipy jsou vážené velikostí.
+To přesně odpovídá tomu, co optimalizuje ztráta *sharpe*.
 """
 
 from __future__ import annotations
@@ -21,6 +27,8 @@ from numba import njit
 
 from .dataset import Splits
 
+SIZINGS = ("proportional", "threshold")
+
 
 @dataclass
 class BacktestConfig:
@@ -29,7 +37,9 @@ class BacktestConfig:
     spread_pips: float = 1.0
     exit_on_weak: bool = False
     max_hold: int = 0
-    """Maximální držení pozice ve svíčkách (0 = bez limitu)."""
+    """Maximální držení pozice ve svíčkách (0 = bez limitu); jen prahový režim."""
+    sizing: str = "proportional"
+    """``proportional`` = velikost pozice podle signálu, ``threshold`` = celé pozice nad prahem."""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -112,6 +122,65 @@ def _simulate(open_, close, signal, threshold, max_positions, spread, exit_on_we
     return (t_entry[:n_trades], t_exit[:n_trades], t_dir[:n_trades], p_entry[:n_trades], p_exit[:n_trades], equity)
 
 
+@njit(cache=True)
+def _simulate_proportional(open_, close, signal, threshold, max_size, half_spread):
+    n = open_.shape[0]
+    t_entry = np.empty(n + 1, np.int64)
+    t_exit = np.empty(n + 1, np.int64)
+    t_dir = np.empty(n + 1, np.int64)
+    p_entry = np.empty(n + 1)
+    p_exit = np.empty(n + 1)
+    t_pnl = np.empty(n + 1)
+    n_trades = 0
+    equity = np.zeros(n)
+    pnl = 0.0
+    cur = 0.0
+    ep_start = 0.0
+    ep_entry = 0
+    ep_price = 0.0
+    for t in range(1, n):
+        s = signal[t - 1]
+        target = cur
+        if not np.isnan(s):
+            target = 0.0 if abs(s) <= threshold else max(-max_size, min(max_size, s))
+        pnl += cur * (open_[t] - close[t - 1])  # přes noc / mezeru mezi svíčkami se starou pozicí
+        if np.sign(target) != np.sign(cur):
+            if cur != 0.0:
+                pnl -= half_spread * abs(cur)
+                t_entry[n_trades] = ep_entry
+                t_exit[n_trades] = t
+                t_dir[n_trades] = int(np.sign(cur))
+                p_entry[n_trades] = ep_price
+                p_exit[n_trades] = open_[t]
+                t_pnl[n_trades] = pnl - ep_start
+                n_trades += 1
+            if target != 0.0:
+                ep_start = pnl
+                pnl -= half_spread * abs(target)
+                ep_entry = t
+                ep_price = open_[t]
+        elif target != cur:
+            pnl -= half_spread * abs(target - cur)
+        cur = target
+        pnl += cur * (close[t] - open_[t])
+        equity[t] = pnl
+    last = n - 1
+    if cur != 0.0 and n > 0:
+        pnl -= half_spread * abs(cur)
+        t_entry[n_trades] = ep_entry
+        t_exit[n_trades] = last
+        t_dir[n_trades] = int(np.sign(cur))
+        p_entry[n_trades] = ep_price
+        p_exit[n_trades] = close[last]
+        t_pnl[n_trades] = pnl - ep_start
+        n_trades += 1
+        equity[last] = pnl
+    return (
+        t_entry[:n_trades], t_exit[:n_trades], t_dir[:n_trades], p_entry[:n_trades], p_exit[:n_trades],
+        t_pnl[:n_trades], equity,
+    )  # fmt: skip
+
+
 @dataclass
 class BacktestResult:
     trades: pd.DataFrame
@@ -130,17 +199,21 @@ def run_backtest(
 ) -> BacktestResult:
     if len(signal) != len(df):
         raise ValueError("Signál musí mít stejnou délku jako data.")
+    if cfg.sizing not in SIZINGS:
+        raise ValueError(f"sizing musí být jeden z {SIZINGS}")
     spread = cfg.spread_pips * pip
-    te, tx, td, pe, px, eq = _simulate(
-        df["open"].to_numpy(float),
-        df["close"].to_numpy(float),
-        np.asarray(signal, dtype=float),
-        float(cfg.threshold),
-        max(int(cfg.max_positions), 1),
-        float(spread),
-        bool(cfg.exit_on_weak),
-        int(cfg.max_hold),
-    )
+    open_, close = df["open"].to_numpy(float), df["close"].to_numpy(float)
+    sig = np.asarray(signal, dtype=float)
+    if cfg.sizing == "proportional":
+        te, tx, td, pe, px, pnl, eq = _simulate_proportional(
+            open_, close, sig, float(cfg.threshold), float(max(int(cfg.max_positions), 1)), float(spread / 2)
+        )
+    else:
+        te, tx, td, pe, px, eq = _simulate(
+            open_, close, sig, float(cfg.threshold), max(int(cfg.max_positions), 1), float(spread),
+            bool(cfg.exit_on_weak), int(cfg.max_hold),
+        )  # fmt: skip
+        pnl = td * (px - pe) - spread
     splits = splits or Splits(len(df), len(df), len(df))
     trades = pd.DataFrame(
         {
@@ -151,7 +224,7 @@ def run_backtest(
             "direction": td,
             "entry_price": pe,
             "exit_price": px,
-            "pips": (td * (px - pe) - spread) / pip,
+            "pips": pnl / pip,
             "segment": splits.segment_of(te),
         }
     ).sort_values(["entry_idx", "exit_idx"], kind="stable", ignore_index=True)

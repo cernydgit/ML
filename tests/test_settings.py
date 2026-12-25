@@ -105,3 +105,18 @@ def test_every_generator_parameter_has_tooltip(isolated_home):
     widgets = [*at.text_input, *at.number_input, *at.date_input, *at.selectbox, *at.slider, *at.checkbox]
     assert len(widgets) >= 14
     assert [w.label for w in widgets if not w.help] == []
+
+
+def test_train_page_migrates_old_settings_to_sharpe(isolated_home, small_bars):
+    from mlfx.mt4 import write_mt4_csv
+    from mlfx.paths import symbols_dir
+
+    symbols_dir().mkdir(parents=True, exist_ok=True)
+    write_mt4_csv(small_bars.iloc[:500], symbols_dir() / "TEST15.csv", 5)
+    save_settings("train", {"loss": "profit", "horizon": 8, "epochs": 7})  # uloženo starou verzí
+    at = AppTest.from_file(str(APP / "pages" / "2_train.py"), default_timeout=120)
+    at.run()
+    assert not at.exception
+    assert _widget(at.selectbox, "Ztráta").value == "sharpe"
+    assert _widget(at.number_input, "Horizont cíle").value == 1
+    assert _widget(at.number_input, "Max. epoch").value == 7  # ostatní hodnoty zůstaly

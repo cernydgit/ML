@@ -8,7 +8,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mlfx.backtest import BacktestConfig
+from mlfx.backtest import SIZINGS, BacktestConfig
 from mlfx.benchmarks import BENCHMARK_INFO, MODEL
 from mlfx.paths import list_model_dirs, list_symbol_files
 from mlfx.pipeline import backtest_chart_html, backtest_model
@@ -46,17 +46,28 @@ with st.form("backtest"):
     data_choice = st.selectbox(
         "Data", files, help="Jiný soubor se celý bere jako out-of-sample test (např. nově vygenerovaná řada)."
     )
+    sizing = st.radio(
+        "Velikost pozice", SIZINGS, horizontal=True,
+        format_func={"proportional": "podle signálu (spojitá)", "threshold": "celé pozice nad prahem"}.get,
+        help="Spojitá: pozice = signál (u modelů se škálováním volatilitou včetně něj), omezená na ±max. pozic – "
+        "přesně to, co optimalizuje ztráta sharpe. Prahová: celá pozice, když |signál| > práh, s pyramidováním.",
+    )  # fmt: skip
     c1, c2, c3, c4, c5 = st.columns(5)
-    threshold = c1.number_input("Práh signálu", 0.0, 10.0, d.threshold, 0.01, help="|signál| musí být větší.")
-    max_pos = c2.number_input("Max. pozic", 1, 100, d.max_positions, help="Pyramidování ve směru signálu.")
+    threshold = c1.number_input(
+        "Práh signálu", 0.0, 10.0, d.threshold, 0.01, help="|signál| musí být větší, jinak bez pozice."
+    )
+    max_pos = c2.number_input(
+        "Max. pozic", 1, 100, d.max_positions,
+        help="Prahová: pyramidování ve směru signálu. Spojitá: největší povolená velikost pozice.",
+    )  # fmt: skip
     spread = c3.number_input("Spread (pips)", 0.0, 100.0, d.spread_pips, 0.1)
-    max_hold = c4.number_input("Max. držení (svíček, 0 = ∞)", 0, 100000, d.max_hold)
-    exit_weak = c5.checkbox("Zavřít při slabém signálu", d.exit_on_weak)
+    max_hold = c4.number_input("Max. držení (svíček, 0 = ∞)", 0, 100000, d.max_hold, help="Jen prahový režim.")
+    exit_weak = c5.checkbox("Zavřít při slabém signálu", d.exit_on_weak, help="Jen prahový režim.")
     jma_text = st.text_input("JMA v grafu", "5, 50, 500")
     submitted = st.form_submit_button("Spustit backtest", type="primary")
 
 if submitted:
-    bt = BacktestConfig(float(threshold), int(max_pos), float(spread), bool(exit_weak), int(max_hold))
+    bt = BacktestConfig(float(threshold), int(max_pos), float(spread), bool(exit_weak), int(max_hold), sizing)
     symbol_file = None if data_choice.startswith("(") else list_symbol_files()[files.index(data_choice) - 1]
     try:
         periods = parse_int_list(jma_text)

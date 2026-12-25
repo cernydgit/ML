@@ -49,8 +49,13 @@ DEFAULTS = {
     "kind": d.model.kind, "hidden": d.model.hidden, "layers": d.model.layers, "dropout": d.model.dropout,
     "heads": d.model.heads, "epochs": d.epochs, "batch": d.batch_size, "lr": d.lr, "weight_decay": d.weight_decay,
     "patience": d.patience, "seed": d.seed, "train_frac": d.train_frac, "val_frac": d.val_frac, "device": d.device,
+    "spread_pips": d.spread_pips, "vol_scale": d.vol_scale, "vol_span": d.vol_span, "sample_stride": d.sample_stride,
 }  # fmt: skip
 saved = load_settings(SETTINGS, DEFAULTS)
+_raw = settings_path(SETTINGS)
+if _raw.exists() and '"spread_pips"' not in _raw.read_text(encoding="utf-8"):
+    # nastavení z doby před ztrátou sharpe: převzít nové výchozí ztrátu a horizont, zbytek ponechat
+    saved.update(loss=d.loss, horizon=d.horizon)
 
 
 def option_index(options: list, value, fallback: int = 0) -> int:
@@ -86,16 +91,45 @@ with st.form("train"):
     window = c1.number_input(
         "Okno (svíček)", 1, 1000, saved["window"], help="Kolik posledních svíček featur model vidí."
     )
-    horizon = c2.number_input("Horizont cíle", 1, 1000, saved["horizon"], help="O kolik svíček dopředu se předpovídá.")
+    horizon = c2.number_input(
+        "Horizont cíle", 1, 1000, saved["horizon"],
+        help="O kolik svíček dopředu se předpovídá. U ztráty sharpe 1 = pozice se přehodnocuje každou svíčku, "
+        "přesně jako v backtestu.",
+    )  # fmt: skip
     target = c3.selectbox(
         "Cíl", TARGETS, index=option_index(list(TARGETS), saved["target"]),
         help="return = log výnos za horizont, swing = původní 'difference'.",
     )  # fmt: skip
     loss = c4.selectbox(
         "Ztráta", LOSSES, index=option_index(list(LOSSES), saved["loss"]),
-        help="profit = maximalizace zisku pozice softsign(výstup).",
+        help="sharpe = maximalizace Sharpe ratia výnosů po nákladech za obrat (doporučeno), "
+        "profit = průměrný zisk pozice softsign(výstup), mse/huber = regrese cíle.",
     )  # fmt: skip
-    cost = c5.number_input("Náklad pozice (profit)", 0.0, 5.0, saved["cost"], 0.01, help="Dřívější min_profit.")
+    cost = c5.number_input(
+        "Náklad pozice (profit)", 0.0, 5.0, saved["cost"], 0.01,
+        help="Jen u ztráty profit: penalizace velikosti pozice (dřívější min_profit).",
+    )  # fmt: skip
+
+    c1, c2, c3, c4 = st.columns(4)
+    spread_pips = c1.number_input(
+        "Spread pro sharpe (pips)", 0.0, 100.0, saved["spread_pips"], 0.1,
+        help="Náklad za obrat u ztráty sharpe: změna pozice o 1 stojí půl spreadu, obchod tam a zpět celý spread. "
+        "Model se tak učí neotáčet pozici zbytečně často. Nastav stejně jako spread v backtestu.",
+    )  # fmt: skip
+    stride = c2.number_input(
+        "Krok vzorků (0 = horizont)", 0, 1000, saved["sample_stride"],
+        help="Každá kolikátá svíčka je vzorek. 0 = horizont: cíle sousedních vzorků se nepřekrývají, takže model "
+        "nevidí stejný pohyb vícekrát a méně se přeučí. 1 = všechny svíčky.",
+    )  # fmt: skip
+    vol_span = c3.number_input(
+        "Okno volatility (svíček)", 2, 10000, saved["vol_span"],
+        help="Délka EWMA okna pro odhad aktuální volatility σ_t (96 svíček M15 ≈ 1 den).",
+    )  # fmt: skip
+    vol_scale = c4.checkbox(
+        "Škálovat pozici volatilitou", saved["vol_scale"],
+        help="Pozice = signál · σ_ref / σ_t (max. 3×): v klidu větší, v divokém trhu menší. Zkrotí vliv velkých "
+        "pohybů na učení. Jen u ztrát sharpe a profit.",
+    )  # fmt: skip
 
     st.markdown("**Model**")
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -139,13 +173,15 @@ if submitted:
             "kind": kind, "hidden": int(hidden), "layers": int(layers), "dropout": float(dropout), "heads": int(heads),
             "epochs": int(epochs), "batch": int(batch), "lr": float(lr), "weight_decay": float(wd),
             "patience": int(patience), "seed": int(seed), "train_frac": float(train_frac), "val_frac": float(val_frac),
-            "device": device,
+            "device": device, "spread_pips": float(spread_pips), "vol_scale": bool(vol_scale),
+            "vol_span": int(vol_span), "sample_stride": int(stride),
         },
     )  # fmt: skip
     specs = list(features) + [s.strip() for s in extra.split(",") if s.strip()]
     cfg = TrainConfig(
         symbol_file=str(files[names.index(symbol)]), features=specs, window=int(window), horizon=int(horizon),
-        target=target, loss=loss, cost=float(cost),
+        target=target, loss=loss, cost=float(cost), spread_pips=float(spread_pips), vol_scale=bool(vol_scale),
+        vol_span=int(vol_span), sample_stride=int(stride),
         model=ModelConfig(kind, int(hidden), int(layers), float(dropout), int(heads)),
         epochs=int(epochs), batch_size=int(batch), lr=float(lr), weight_decay=float(wd), patience=int(patience),
         train_frac=float(train_frac), val_frac=float(val_frac), max_bars=int(max_bars), seed=int(seed), device=device,

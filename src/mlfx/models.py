@@ -8,7 +8,9 @@ import torch
 from torch import nn
 
 MODEL_KINDS = ("mlp", "lstm", "transformer")
-LOSSES = ("profit", "mse", "huber")
+LOSSES = ("sharpe", "profit", "mse", "huber")
+POSITION_LOSSES = ("sharpe", "profit")
+"""Ztráty, u kterých je výstup sítě přímo pozice (signál ∈ (−1, 1)); u ostatních je to předpověď cíle."""
 
 
 @dataclass
@@ -90,6 +92,8 @@ def output_to_signal(out: torch.Tensor, loss: str) -> torch.Tensor:
     (jako původní výstupní aktivace ``softsign``). U regrese je signál předpověď cíle
     v jednotkách jeho směrodatné odchylky.
     """
+    if loss == "sharpe":
+        return torch.tanh(out)
     return nn.functional.softsign(out) if loss == "profit" else out
 
 
@@ -104,7 +108,30 @@ def softsign_profit_loss(out: torch.Tensor, y: torch.Tensor, cost: float) -> tor
     return -(y * pos - cost * pos.abs()).mean()
 
 
-def compute_loss(out: torch.Tensor, y: torch.Tensor, loss: str, cost: float) -> torch.Tensor:
+def sharpe_loss(out: torch.Tensor, y: torch.Tensor, cost: float, size: torch.Tensor | None = None) -> torch.Tensor:
+    """−Sharpe výnosů strategie po nákladech za obrat (Moody & Saffell 2001; Lim, Zohren & Roberts 2019).
+
+    Dávka musí být **souvislá posloupnost** vzorků v čase, jinak by obrat neměl smysl.
+
+    * signál = tanh(out) ∈ (−1, 1), skutečná pozice = signál · ``size`` (škálování volatilitou, jinak 1),
+    * výnos vzorku R_t = signál_t · y_t − cost · |pozice_t − pozice_{t−1}|; ``y`` už obsahuje ``size``
+      (výnos skutečné pozice), ``cost`` je polovina spreadu v jednotkách ``y`` – celý obchod tam a zpět
+      tak stojí jeden spread, stejně jako v backtestu,
+    * ztráta = −mean(R) / std(R): síť vyvažuje zisk, kolísání a obrat.
+    """
+    sig = torch.tanh(out)
+    pos = sig if size is None else sig * size
+    turnover = torch.zeros_like(pos)
+    turnover[1:] = (pos[1:] - pos[:-1]).abs()
+    r = sig * y - cost * turnover
+    return -r.mean() / (r.std(unbiased=False) + 1e-8)
+
+
+def compute_loss(
+    out: torch.Tensor, y: torch.Tensor, loss: str, cost: float, size: torch.Tensor | None = None
+) -> torch.Tensor:
+    if loss == "sharpe":
+        return sharpe_loss(out, y, cost, size)
     if loss == "profit":
         return softsign_profit_loss(out, y, cost)
     if loss == "mse":
