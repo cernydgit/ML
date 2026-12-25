@@ -141,3 +141,14 @@ def test_invalid_trend_lengths_raise(lo, hi):
 def test_zero_volatility_is_rejected():
     with pytest.raises(ValueError, match="volatilita"):
         generate_ohlcv(GeneratorConfig(years=0.05, annual_volatility=0.0))
+
+
+def test_extreme_volatility_clustering_and_strong_trend_do_not_break():
+    cfg = GeneratorConfig(
+        years=0.5, annual_volatility=0.1, vol_persistence=0.999, vol_of_vol=0.4, trend_strength=2.0,
+        trend_min_bars=50, trend_max_bars=50, intraday_seasonality=False,
+    )  # fmt: skip
+    df = generate_ohlcv(cfg)
+    assert np.isfinite(df.to_numpy(dtype=float)).all()
+    assert df["volume"].max() <= 50 * cfg.base_tick_volume * 1.5
+    assert (df["high"] > df["low"]).mean() > 0.5  # šum nezmizel – svíčky nejsou ploché

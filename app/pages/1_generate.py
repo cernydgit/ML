@@ -98,7 +98,8 @@ with st.form("generate"):
             "Volatilita volatility", 0.0, 1.0, defaults.vol_of_vol, 0.01,
             help="Jak silně volatilita kolísá (šok log-volatility za svíčku). 0 = konstantní volatilita; "
             "vyšší = výraznější rozdíl mezi klidnými a divokými obdobími. Průměrná volatilita zůstává "
-            "rovna roční volatilitě výše.",
+            "rovna roční volatilitě výše. Pozor: s persistencí blízko 1 se účinek mnohonásobně sčítá "
+            "(kolísání ≈ volatilita volatility / √(1 − persistence²)); omezeno na 20× nahoru i dolů.",
         )  # fmt: skip
         gap = c3.number_input(
             "Víkendový gap (σ svíčky)", 0.0, 50.0, defaults.weekend_gap_sigma, 0.5,

@@ -35,6 +35,8 @@ _HOURLY_VOLUME = np.array(
 )  # fmt: skip
 
 TRADING_DAYS_PER_YEAR = 260
+MAX_LOG_VOL = 3.0
+MAX_VOLUME_RATIO = 50.0
 
 
 @dataclass
@@ -135,7 +137,9 @@ def generate_ohlcv(cfg: GeneratorConfig | None = None) -> pd.DataFrame:
         season = np.ones(n)
         volume_season = np.ones(n)
 
-    log_vol = _ar1(rng.standard_normal(n) * cfg.vol_of_vol, cfg.vol_persistence)
+    # Log-volatilita se omezí na ±MAX_LOG_VOL (faktor e^±3 ≈ 20×): při vysoké volatilitě volatility
+    # a persistenci blízké 1 by jinak AR(1) proces ulétl a volatilita by byla většinu času ~0.
+    log_vol = np.clip(_ar1(rng.standard_normal(n) * cfg.vol_of_vol, cfg.vol_persistence), -MAX_LOG_VOL, MAX_LOG_VOL)
     vol_factor = np.exp(log_vol)
     vol_factor /= np.sqrt(np.mean(vol_factor**2))
     sigma = bar_sigma * season * vol_factor  # směrodatná odchylka log-výnosu každé svíčky
@@ -165,7 +169,10 @@ def generate_ohlcv(cfg: GeneratorConfig | None = None) -> pd.DataFrame:
     lo = np.minimum.reduce([lo, o, c])
 
     activity = np.abs(path - np.concatenate([open_log[:, None], path[:, :-1]], axis=1)).sum(axis=1)
-    lam = cfg.base_tick_volume * volume_season * (0.5 + 0.5 * activity / (sigma * np.sqrt(k)))
+    # Aktivita se poměřuje typickou (ne lokální) volatilitou svíčky, takže divoká období a silné
+    # trendy mají vyšší volume; omezení drží intenzitu v rozumných mezích.
+    typical = bar_sigma * season * np.sqrt(k)
+    lam = cfg.base_tick_volume * volume_season * np.clip(0.5 + 0.5 * activity / typical, 0.05, MAX_VOLUME_RATIO)
     volume = np.maximum(rng.poisson(lam), 1)
 
     return pd.DataFrame({"open": o, "high": h, "low": lo, "close": c, "volume": volume}, index=time)
