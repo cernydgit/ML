@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .backtest import BacktestConfig, BacktestResult, run_backtest
+from .benchmarks import compare_strategies
 from .charts import PALETTE, SEGMENT_COLORS, Pane, Series, price_chart_html
 from .dataset import Splits
 from .features import jma_of
@@ -102,6 +103,8 @@ class BacktestRun:
     pip: float
     digits: int
     bt: BacktestConfig
+    comparison: pd.DataFrame | None = None
+    """Model vs. srovnávací strategie po částech (viz ``mlfx.benchmarks.compare_strategies``)."""
 
 
 def backtest_model(
@@ -132,7 +135,8 @@ def backtest_model(
     pip = pip_size(digits)
     signal = predict_signal(model, meta, df)
     result = run_backtest(df, signal, bt, pip, splits)
-    return BacktestRun(df, signal, result, meta, splits, pip, digits, bt)
+    comparison = compare_strategies(df, signal, bt, pip, splits)
+    return BacktestRun(df, signal, result, meta, splits, pip, digits, bt, comparison)
 
 
 def backtest_chart_html(run: BacktestRun, jma_periods=(5, 50, 500), title: str = "") -> str:

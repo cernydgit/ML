@@ -158,6 +158,8 @@ def test_streamlit_pages_generate_train_backtest(isolated_home):
     bt.run()
     assert not bt.exception, bt.exception
     assert [m.label for m in bt.metric][:2] == ["Test: zisk (pips)", "Test: profit factor"]
+    assert any(h.value == "Srovnání s jednoduchými strategiemi" for h in bt.subheader)
+    assert any("místě z 6" in m.value for m in [*bt.success, *bt.warning, *bt.error])
     assert len(list_model_dirs()) == 1
 
 

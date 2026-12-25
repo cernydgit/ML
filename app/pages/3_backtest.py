@@ -9,6 +9,7 @@ from pathlib import Path
 import streamlit as st
 
 from mlfx.backtest import BacktestConfig
+from mlfx.benchmarks import BENCHMARK_INFO, MODEL
 from mlfx.paths import list_model_dirs, list_symbol_files
 from mlfx.pipeline import backtest_chart_html, backtest_model
 from mlfx.ui import format_metrics, metrics_table, page_setup, parse_int_list, rel, show_chart
@@ -68,6 +69,40 @@ if submitted:
         st.stop()
     st.session_state["bt"] = {"run": run, "html": html, "name": model_dir.name}
 
+PART_NAMES = {"train": "train (učení)", "val": "val (early stopping)", "test": "test (out of sample)"}
+
+
+def show_comparison(comparison) -> None:
+    st.subheader("Srovnání s jednoduchými strategiemi")
+    parts = list(dict.fromkeys(comparison.index.get_level_values(0)))
+    part = st.segmented_control(
+        "Část dat", parts, default="test" if "test" in parts else parts[-1], format_func=PART_NAMES.get,
+        key="cmp_part",
+    ) or parts[-1]  # fmt: skip
+    table = comparison.loc[part].astype(float)
+    ranked = table["total_pips"].rank(ascending=False, method="min")
+    rank = int(ranked[MODEL])
+    beaten = [n for n in table.index if n != MODEL and table.loc[n, "total_pips"] < table.loc[MODEL, "total_pips"]]
+    message = f"Model je v části **{PART_NAMES[part]}** podle zisku na **{rank}. místě z {len(table)}**."
+    if rank == 1:
+        st.success(message + " Porazil všechny srovnávací strategie.")
+    elif not beaten:
+        st.error(message + " Nepřekonal ani jednu srovnávací strategii.")
+    else:
+        st.warning(message + f" Překonal: {', '.join(beaten)}.")
+    out = format_metrics(table)
+    out.index.name = "strategie"
+    out["co to je"] = [BENCHMARK_INFO.get(n, "Signál natrénovaného modelu.") for n in out.index]
+    st.dataframe(
+        out, width="stretch", column_config={"co to je": st.column_config.TextColumn(width="large")},
+    )  # fmt: skip
+    st.caption(
+        "Všechny strategie mají stejná pravidla jako model (práh, spread, max. pozic, max. držení) a každá část "
+        "se simuluje samostatně – pozice se na konci části zavřou, proto se čísla modelu mohou mírně lišit "
+        "od tabulky výše."
+    )
+
+
 state = st.session_state.get("bt")
 if state:
     run = state["run"]
@@ -86,6 +121,8 @@ if state:
         table, width="stretch", height=35 * (len(table) + 1) + 3,
         column_config={"co to je": st.column_config.TextColumn(width="large")},
     )  # fmt: skip
+    if run.comparison is not None and len(run.comparison):
+        show_comparison(run.comparison)
     show_chart(state["html"], height=520 + 150 + 110, download_name=f"backtest_{state['name']}.html")
     trades = run.result.trades
     with st.expander(f"Obchody ({len(trades):,})"):
