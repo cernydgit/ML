@@ -1,0 +1,86 @@
+"""Krok 3 – aplikuje uložený model na všechna data (train, val i out-of-sample test) a obchoduje.
+
+Spuštění samostatně:  uv run streamlit run app/pages/3_backtest.py
+"""
+
+import json
+from pathlib import Path
+
+import streamlit as st
+
+from mlfx.backtest import BacktestConfig
+from mlfx.paths import list_model_dirs, list_symbol_files
+from mlfx.pipeline import backtest_chart_html, backtest_model
+from mlfx.ui import format_metrics, page_setup, parse_int_list, rel, show_chart
+
+page_setup("Backtest", "📊")
+st.title("3 · Backtest modelu")
+st.caption(
+    "Signál svíčky t vychází jen z dat do jejího close, obchod se provede na open svíčky t+1. "
+    "Opačný signál zavírá pozice, stejný může přidávat (pyramidování). Hranice train / val / test "
+    "jsou v grafu vyznačené a metriky jsou počítané zvlášť pro každou část."
+)
+
+models = list_model_dirs()
+if not models:
+    st.warning("Není žádný uložený model. Natrénuj ho na stránce 2 · Trénink.")
+    st.stop()
+
+
+def model_label(p: Path) -> str:
+    meta = json.loads((p / "meta.json").read_text(encoding="utf-8"))
+    cfg = meta["config"]
+    return f"{p.name}  ·  {cfg['model']['kind']}, okno {cfg['window']}, horizont {cfg['horizon']}, ztráta {cfg['loss']}"
+
+
+labels = [model_label(p) for p in models]
+preferred = st.session_state.get("model_dir")
+model_index = next((i for i, p in enumerate(models) if str(p) == preferred), 0)
+d = BacktestConfig()
+
+with st.form("backtest"):
+    choice = st.selectbox("Model (nejnovější nahoře)", labels, index=model_index)
+    model_dir = models[labels.index(choice)]
+    files = ["(data z tréninku)"] + [rel(f) for f in list_symbol_files()]
+    data_choice = st.selectbox(
+        "Data", files, help="Jiný soubor se celý bere jako out-of-sample test (např. nově vygenerovaná řada)."
+    )
+    c1, c2, c3, c4, c5 = st.columns(5)
+    threshold = c1.number_input("Práh signálu", 0.0, 10.0, d.threshold, 0.01, help="|signál| musí být větší.")
+    max_pos = c2.number_input("Max. pozic", 1, 100, d.max_positions, help="Pyramidování ve směru signálu.")
+    spread = c3.number_input("Spread (pips)", 0.0, 100.0, d.spread_pips, 0.1)
+    max_hold = c4.number_input("Max. držení (svíček, 0 = ∞)", 0, 100000, d.max_hold)
+    exit_weak = c5.checkbox("Zavřít při slabém signálu", d.exit_on_weak)
+    jma_text = st.text_input("JMA v grafu", "5, 50, 500")
+    submitted = st.form_submit_button("Spustit backtest", type="primary")
+
+if submitted:
+    bt = BacktestConfig(float(threshold), int(max_pos), float(spread), bool(exit_weak), int(max_hold))
+    symbol_file = None if data_choice.startswith("(") else list_symbol_files()[files.index(data_choice) - 1]
+    try:
+        periods = parse_int_list(jma_text)
+        with st.spinner("Počítám signál a simuluji obchody…"):
+            run = backtest_model(model_dir, bt, symbol_file)
+            data_name = rel(symbol_file or run.meta["config"]["symbol_file"])
+            html = backtest_chart_html(run, periods, title=f"{model_dir.name} · {data_name}")
+    except (ValueError, FileNotFoundError) as exc:
+        st.error(str(exc))
+        st.stop()
+    st.session_state["bt"] = {"run": run, "html": html, "name": model_dir.name}
+
+state = st.session_state.get("bt")
+if state:
+    run = state["run"]
+    metrics = format_metrics(run.result.metrics)
+    test_row = "test (out of sample)" if "test (out of sample)" in metrics.index else metrics.index[0]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Test: zisk (pips)", f"{metrics.loc[test_row, 'zisk (pips)']:,.0f}")
+    c2.metric("Test: profit factor", f"{metrics.loc[test_row, 'profit factor']:.2f}")
+    c3.metric("Test: úspěšnost", f"{metrics.loc[test_row, 'úspěšnost %']:.1f} %")
+    c4.metric("Test: obchodů", f"{metrics.loc[test_row, 'obchodů']:,.0f}")
+    st.dataframe(metrics, width="stretch")
+    show_chart(state["html"], height=520 + 150 + 110, download_name=f"backtest_{state['name']}.html")
+    trades = run.result.trades
+    with st.expander(f"Obchody ({len(trades):,})"):
+        st.dataframe(trades.drop(columns=["entry_idx", "exit_idx"]), width="stretch", height=360)
+        st.download_button("Stáhnout obchody (CSV)", trades.to_csv(index=False), f"trades_{state['name']}.csv")

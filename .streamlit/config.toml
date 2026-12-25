@@ -1,0 +1,7 @@
+[server]
+address = "localhost"
+# grafy s ~125 tis. svíčkami a JMA mají desítky MB
+maxMessageSize = 400
+
+[browser]
+gatherUsageStats = false
