@@ -11,6 +11,7 @@ import streamlit as st
 from mlfx.generator import GeneratorConfig
 from mlfx.paths import list_symbol_files, symbols_dir
 from mlfx.pipeline import describe_bars, generate_symbol, symbol_chart_html
+from mlfx.settings import load_settings, reset_settings, save_settings, settings_path
 from mlfx.ui import default_symbol_index, load_bars, page_setup, parse_int_list, rel, show_chart
 
 page_setup("Generování dat", "🧪")
@@ -20,20 +21,29 @@ st.caption(
     f"(`2018.08.30,14:15,O,H,L,C,volume`). Soubory se ukládají do `{rel(symbols_dir())}`."
 )
 
-defaults = GeneratorConfig()
+# Parametry se pamatují mezi spuštěními v settings/generate.json (uloží se při generování).
+SETTINGS = "generate"
+TIMEFRAMES = [1, 5, 15, 30, 60, 240, 1440]
+saved = load_settings(
+    SETTINGS,
+    {**GeneratorConfig().to_dict(), "symbol": "SYNTH", "jma_periods": "5, 50, 500", "jma_phase": 0},
+    nullable={"seed"},
+)
+defaults = GeneratorConfig.from_dict(saved)
 
 with st.form("generate"):
     c1, c2, c3, c4 = st.columns(4)
-    symbol = c1.text_input("Symbol", "SYNTH", help="Název souboru bude <symbol><timeframe>.csv")
+    symbol = c1.text_input("Symbol", saved["symbol"], help="Název souboru bude <symbol><timeframe>.csv")
     start = c2.date_input("Začátek", date.fromisoformat(defaults.start))
     years = c3.number_input("Délka (roky)", 0.1, 30.0, defaults.years, 0.5)
-    timeframe = c4.selectbox("Timeframe (min)", [1, 5, 15, 30, 60, 240, 1440], index=2)
+    tf_index = TIMEFRAMES.index(defaults.timeframe_minutes) if defaults.timeframe_minutes in TIMEFRAMES else 2
+    timeframe = c4.selectbox("Timeframe (min)", TIMEFRAMES, index=tf_index)
 
     c1, c2, c3, c4 = st.columns(4)
     start_price = c1.number_input("Počáteční cena", 0.0001, 100000.0, defaults.start_price, format="%.5f")
     digits = c2.number_input("Desetinná místa", 0, 6, defaults.digits)
     vol = c3.number_input("Roční volatilita %", 0.5, 100.0, defaults.annual_volatility * 100, 0.5)
-    seed = c4.number_input("Seed (−1 = náhodný)", -1, 10**9, defaults.seed or 0)
+    seed = c4.number_input("Seed (−1 = náhodný)", -1, 10**9, -1 if defaults.seed is None else defaults.seed)
 
     with st.expander("Model trhu – trendy, volatilita, sezónnost"):
         c1, c2, c3 = st.columns(3)
@@ -52,6 +62,12 @@ with st.form("generate"):
 
     submitted = st.form_submit_button("Vygenerovat a uložit", type="primary")
 
+c1, c2 = st.columns([3, 1])
+c1.caption(f"Parametry se pamatují mezi spuštěními v `{rel(settings_path(SETTINGS))}`.")
+if c2.button("Obnovit výchozí parametry", width="stretch"):
+    reset_settings(SETTINGS)
+    st.rerun()
+
 if submitted:
     cfg = GeneratorConfig(
         start=str(start), years=float(years), timeframe_minutes=int(timeframe), start_price=float(start_price),
@@ -59,6 +75,8 @@ if submitted:
         trend_mean_bars=float(trend_mean), trend_strength=float(trend_strength), intraday_seasonality=seasonal,
         weekend_gap_sigma=float(gap), skip_holidays=holidays, seed=None if seed < 0 else int(seed),
     )  # fmt: skip
+    saved = {**saved, **cfg.to_dict(), "symbol": symbol}
+    save_settings(SETTINGS, saved)
     with st.spinner("Generuji…"):
         path, _ = generate_symbol(cfg, symbol)
     st.session_state["gen_file"] = str(path)
@@ -75,8 +93,11 @@ names = [rel(f) for f in files]
 index = default_symbol_index(names, current)
 c1, c2, c3 = st.columns([3, 2, 1])
 chosen = c1.selectbox("Zobrazit soubor", names, index=index, help="Můžeš zobrazit i reálná data z MetaTraderu.")
-jma_text = c2.text_input("JMA periody v grafu", "5, 50, 500")
-jma_phase = c3.number_input("JMA fáze", -100, 100, 0)
+jma_text = c2.text_input("JMA periody v grafu", saved["jma_periods"])
+jma_phase = c3.number_input("JMA fáze", -100, 100, saved["jma_phase"])
+if (jma_text, jma_phase) != (saved["jma_periods"], saved["jma_phase"]):
+    saved = {**saved, "jma_periods": jma_text, "jma_phase": int(jma_phase)}
+    save_settings(SETTINGS, saved)
 path = files[names.index(chosen)]
 
 try:

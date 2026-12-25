@@ -16,7 +16,7 @@ Výchozí parametry dávají roční volatilitu kolem 7–8 %, podobně jako EUR
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 import numpy as np
 import pandas as pd
@@ -64,6 +64,12 @@ class GeneratorConfig:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> GeneratorConfig:
+        """Vytvoří konfiguraci ze slovníku; klíče, které konfigurace nezná, ignoruje."""
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in names})
 
 
 def trading_calendar(
