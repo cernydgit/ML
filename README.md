@@ -12,7 +12,12 @@ a obchodují podle toho. Pipeline má tři kroky a každý má vlastní webovou 
 
 ## Instalace a spuštění
 
-Potřebuješ [uv](https://docs.astral.sh/uv/). Python 3.12 i PyTorch s CUDA si stáhne sám
+**Nejjednodušší:** dvojklik na `start.bat`. Skript sám doinstaluje
+[uv](https://docs.astral.sh/uv/), připraví `.venv` (Python 3.12, PyTorch…), spustí aplikaci
+a otevře prohlížeč na http://localhost:8501. Když už aplikace běží, jen otevře prohlížeč.
+`start.bat --setup` jen připraví prostředí.
+
+Ručně: potřebuješ [uv](https://docs.astral.sh/uv/). Python 3.12 i PyTorch s CUDA si stáhne sám
 (na Windows a Linuxu wheel `cu128`; bez GPU poběží vše na CPU).
 
 ```powershell
