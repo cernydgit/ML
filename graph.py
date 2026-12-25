@@ -244,7 +244,7 @@ class Graph:
 
         
     def trade(self, min_signal = 0, silent=False, source='ml:ind:trained', start = 0, length = 0):
-        max_trades = 1
+        max_trades = 5
         self.trade_min_signal = min_signal
         self.trade_profit = 0
         self.trades.clear()
@@ -331,6 +331,7 @@ class Graph:
 
     def plot_series(self, filter, start=0, length=0, fig_x=22, fig_y=5, plot_trades=False):
         plt.figure(figsize=(fig_x,fig_y))
+        
         count= len(self.close())
 
         if start < 0: start = max(0,count+start)
@@ -362,6 +363,8 @@ class Graph:
         for i in range(start,len(self.close())-sample_size+1):
             segment = []
             zero = self.close()[i]
+
+            #if self.series['input:ind:time'][i] > 0.3: continue
 
             for k,v in self.series.items():
                 if k.startswith(target): continue

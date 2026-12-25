@@ -38,13 +38,13 @@ def floatrange(start,end,step):
 #%% RUN ----------------------------------------------------------------------------------
 
 train_sample_range = range(2,10,300)
-min_profit_range = floatrange(0, 2, 500)
+min_profit_range = floatrange(0.0, 2, 500)
 jma_period_range = range(5, 20, 100)
 jma_phase_range = range(100,101,1000)
 target_divergence_range = range(2,100,100)
 
 min_signal = 0
-runs = 5
+runs = 3
 
 start = 0
 max_records = 60000
@@ -84,8 +84,6 @@ for jma_period in jma_period_range:
 						val_total_profit, val_avg_profit, val_profit_factor, val_success_rate, val_trades = g.trade(min_signal=min_signal, silent = False, start=test_start, length=test_length)
 
 						g.plot_equity(length = test_length)
-						#g.plot_graph(start=test_start, length=test_length, plot_trades = True, filter='input:graph:close')
-						#g.plot_indicator(start=test_start, length=test_length, filter='ml:ind:trained')
 						g.plot_graph(start=test_start, length=400, plot_trades = True, filter='input:graph:close')
 						g.plot_indicator(start=test_start, length=400, filter='ml:ind:trained')
 						result.append([target_divergence_period, jma_period, jma_phase, train_sample, min_profit, test_profit + min_profit, test_profit, total_profit, avg_profit, profit_factor, success_rate, trades, val_total_profit, val_avg_profit, val_profit_factor, val_success_rate, val_trades])
