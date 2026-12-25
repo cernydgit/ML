@@ -2,7 +2,7 @@
 stovky tisíc svíček) a Plotly pro křivky učení.
 
 ``price_chart_html`` vrací samostatný HTML dokument, takže ho jde vložit do Streamlitu
-(``components.html``) i uložit jako report a otevřít v prohlížeči.
+(``st.iframe``) i uložit jako report a otevřít v prohlížeči.
 """
 
 from __future__ import annotations

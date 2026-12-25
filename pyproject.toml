@@ -9,7 +9,7 @@ dependencies = [
     "pandas>=2.2",
     "numba>=0.60",
     "torch>=2.5",
-    "streamlit>=1.40",
+    "streamlit>=1.69",
     "plotly>=5.24",
 ]
 

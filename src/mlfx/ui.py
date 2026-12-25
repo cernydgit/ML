@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from .mt4 import read_mt4_csv
 from .paths import project_root
@@ -18,7 +17,8 @@ def page_setup(title: str, icon: str = "📈") -> None:
 
 def show_chart(html: str, height: int, download_name: str | None = None) -> None:
     """Vloží HTML graf (Lightweight Charts) a nabídne ho ke stažení jako samostatnou stránku."""
-    components.html(html, height=height + 50, scrolling=False)
+    # HTML generuje charts.py (žádný uživatelský vstup), takže iframe s JavaScriptem je v pořádku.
+    st.iframe(html, height=height + 50)
     if download_name:
         st.download_button("Stáhnout graf jako HTML", html, file_name=download_name, mime="text/html")
 
