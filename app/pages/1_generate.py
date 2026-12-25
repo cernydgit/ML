@@ -31,6 +31,9 @@ saved = load_settings(
 )
 defaults = GeneratorConfig.from_dict(saved)
 
+# Skryje nápovědu „Press Enter to submit form“: Enter by rovnou spustil generování a k uložení hodnot není potřeba.
+st.html("<style>[data-testid='InputInstructions'] { display: none; }</style>")
+
 with st.form("generate"):
     c1, c2, c3, c4 = st.columns(4)
     symbol = c1.text_input("Symbol", saved["symbol"], help="Název souboru bude <symbol><timeframe>.csv")
@@ -120,7 +123,11 @@ with st.form("generate"):
     submitted = st.form_submit_button("Vygenerovat a uložit", type="primary")
 
 c1, c2 = st.columns([3, 1])
-c1.caption(f"Parametry se pamatují mezi spuštěními v `{rel(settings_path(SETTINGS))}`.")
+c1.caption(
+    "Hodnoty stačí přepsat, Enter není potřeba – tlačítko **Vygenerovat a uložit** převezme a uloží všechna pole "
+    "formuláře. Desetinná čísla piš s tečkou (0.5), čárku prohlížeč zahodí. "
+    f"Parametry se pamatují mezi spuštěními v `{rel(settings_path(SETTINGS))}`."
+)
 if c2.button("Obnovit výchozí parametry", width="stretch"):
     reset_settings(SETTINGS)
     st.rerun()
