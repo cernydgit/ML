@@ -32,6 +32,9 @@ def test_bad_values_fall_back_to_defaults():
     got = load_settings("x", DEFAULTS)
     assert got == {**DEFAULTS, "digits": 4}
     assert isinstance(load_settings("x", {"years": 1.0, "digits": 5.0})["digits"], float)
+    assert load_settings("x", {"years": ["a"]})["years"] == ["a"]  # číslo místo seznamu → výchozí
+    save_settings("x", {"features": ["ret", 5], "ok": ["jma:5"]})
+    assert load_settings("x", {"features": ["ret"], "ok": []}) == {"features": ["ret"], "ok": ["jma:5"]}
     settings_path("x").write_text("{ poškozený", encoding="utf-8")
     assert load_settings("x", DEFAULTS) == DEFAULTS
 

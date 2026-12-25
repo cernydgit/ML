@@ -17,6 +17,7 @@ from mlfx.features import DEFAULT_FEATURES
 from mlfx.models import LOSSES, MODEL_KINDS, ModelConfig
 from mlfx.paths import list_symbol_files, models_dir
 from mlfx.pipeline import default_model_name, train_and_save
+from mlfx.settings import load_settings, reset_settings, save_settings, settings_path
 from mlfx.training import EpochStats, TrainConfig
 from mlfx.ui import default_symbol_index, page_setup, rel
 
@@ -38,52 +39,109 @@ SUGGESTED = [
 ]  # fmt: skip
 d = TrainConfig()
 names = [rel(f) for f in files]
-file_index = default_symbol_index(names, st.session_state.get("gen_file"))
+devices = ["auto", "cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+# Parametry se pamatují mezi spuštěními v settings/train.json (uloží se při každém spuštění tréninku).
+SETTINGS = "train"
+DEFAULTS = {
+    "symbol": "", "max_bars": d.max_bars, "features": list(DEFAULT_FEATURES), "extra": "",
+    "window": d.window, "horizon": d.horizon, "target": d.target, "loss": d.loss, "cost": d.cost,
+    "kind": d.model.kind, "hidden": d.model.hidden, "layers": d.model.layers, "dropout": d.model.dropout,
+    "heads": d.model.heads, "epochs": d.epochs, "batch": d.batch_size, "lr": d.lr, "weight_decay": d.weight_decay,
+    "patience": d.patience, "seed": d.seed, "train_frac": d.train_frac, "val_frac": d.val_frac, "device": d.device,
+}  # fmt: skip
+saved = load_settings(SETTINGS, DEFAULTS)
+
+
+def option_index(options: list, value, fallback: int = 0) -> int:
+    return options.index(value) if value in options else fallback
+
+
+# Právě vygenerovaný soubor má přednost, jinak naposledy použitý.
+gen_file = st.session_state.get("gen_file")
+file_index = (
+    default_symbol_index(names, gen_file) if gen_file or saved["symbol"] not in names else names.index(saved["symbol"])
+)
+
+# Skryje nápovědu „Press Enter to submit form“: hodnoty převezme tlačítko, Enter by rovnou spustil trénink.
+st.html("<style>[data-testid='InputInstructions'] { display: none; }</style>")
 
 with st.form("train"):
     c1, c2, c3 = st.columns([3, 1, 2])
     symbol = c1.selectbox("Data", names, index=file_index)
-    max_bars = c2.number_input("Posledních N svíček (0 = vše)", 0, 10**7, d.max_bars, 1000)
-    name = c3.text_input("Název modelu (prázdné = automaticky)", "")
+    max_bars = c2.number_input("Posledních N svíček (0 = vše)", 0, 10**7, saved["max_bars"], 1000)
+    name = c3.text_input(
+        "Název modelu (prázdné = automaticky)", "",
+        help="Neukládá se – stejný název by příští trénink přepsal předchozí model.",
+    )  # fmt: skip
 
     c1, c2 = st.columns([3, 2])
-    features = c1.multiselect("Featury", SUGGESTED, default=DEFAULT_FEATURES)
-    extra = c2.text_input("Další featury (čárkou)", "", help="Např. jma:200:50, jmacd:100:10, rsi:30")
+    features = c1.multiselect("Featury", SUGGESTED, default=[f for f in saved["features"] if f in SUGGESTED])
+    extra = c2.text_input("Další featury (čárkou)", saved["extra"], help="Např. jma:200:50, jmacd:100:10, rsi:30")
     with st.expander("Nápověda k featurám"):
         st.markdown(feature_module.__doc__)
 
     st.markdown("**Úloha**")
     c1, c2, c3, c4, c5 = st.columns(5)
-    window = c1.number_input("Okno (svíček)", 1, 1000, d.window, help="Kolik posledních svíček featur model vidí.")
-    horizon = c2.number_input("Horizont cíle", 1, 1000, d.horizon, help="O kolik svíček dopředu se předpovídá.")
-    target = c3.selectbox("Cíl", TARGETS, help="return = log výnos za horizont, swing = původní 'difference'.")
-    loss = c4.selectbox("Ztráta", LOSSES, help="profit = maximalizace zisku pozice softsign(výstup).")
-    cost = c5.number_input("Náklad pozice (profit)", 0.0, 5.0, d.cost, 0.01, help="Dřívější min_profit.")
+    window = c1.number_input(
+        "Okno (svíček)", 1, 1000, saved["window"], help="Kolik posledních svíček featur model vidí."
+    )
+    horizon = c2.number_input("Horizont cíle", 1, 1000, saved["horizon"], help="O kolik svíček dopředu se předpovídá.")
+    target = c3.selectbox(
+        "Cíl", TARGETS, index=option_index(list(TARGETS), saved["target"]),
+        help="return = log výnos za horizont, swing = původní 'difference'.",
+    )  # fmt: skip
+    loss = c4.selectbox(
+        "Ztráta", LOSSES, index=option_index(list(LOSSES), saved["loss"]),
+        help="profit = maximalizace zisku pozice softsign(výstup).",
+    )  # fmt: skip
+    cost = c5.number_input("Náklad pozice (profit)", 0.0, 5.0, saved["cost"], 0.01, help="Dřívější min_profit.")
 
     st.markdown("**Model**")
     c1, c2, c3, c4, c5 = st.columns(5)
-    kind = c1.selectbox("Architektura", MODEL_KINDS)
-    hidden = c2.number_input("Šířka (hidden)", 4, 4096, d.model.hidden, 8)
-    layers = c3.number_input("Vrstev", 1, 12, d.model.layers)
-    dropout = c4.number_input("Dropout", 0.0, 0.9, d.model.dropout, 0.05)
-    heads = c5.number_input("Hlav (transformer)", 1, 16, d.model.heads)
+    kind = c1.selectbox("Architektura", MODEL_KINDS, index=option_index(list(MODEL_KINDS), saved["kind"]))
+    hidden = c2.number_input("Šířka (hidden)", 4, 4096, saved["hidden"], 8)
+    layers = c3.number_input("Vrstev", 1, 12, saved["layers"])
+    dropout = c4.number_input("Dropout", 0.0, 0.9, saved["dropout"], 0.05)
+    heads = c5.number_input("Hlav (transformer)", 1, 16, saved["heads"])
 
     st.markdown("**Učení**")
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    epochs = c1.number_input("Max. epoch", 1, 10000, d.epochs)
-    batch = c2.number_input("Batch", 16, 65536, d.batch_size, 128)
-    lr = c3.number_input("Learning rate", 1e-6, 1.0, d.lr, format="%.5f")
-    wd = c4.number_input("Weight decay", 0.0, 1.0, d.weight_decay, format="%.5f")
-    patience = c5.number_input("Patience", 1, 1000, d.patience, help="Epoch bez zlepšení validace do zastavení.")
-    seed = c6.number_input("Seed", 0, 10**9, d.seed)
+    epochs = c1.number_input("Max. epoch", 1, 10000, saved["epochs"])
+    batch = c2.number_input("Batch", 16, 65536, saved["batch"], 128)
+    lr = c3.number_input("Learning rate", 1e-6, 1.0, saved["lr"], format="%.5f")
+    wd = c4.number_input("Weight decay", 0.0, 1.0, saved["weight_decay"], format="%.5f")
+    patience = c5.number_input("Patience", 1, 1000, saved["patience"], help="Epoch bez zlepšení validace do zastavení.")
+    seed = c6.number_input("Seed", 0, 10**9, saved["seed"])
     c1, c2, c3 = st.columns(3)
-    train_frac = c1.slider("Podíl train", 0.1, 0.9, d.train_frac, 0.05)
-    val_frac = c2.slider("Podíl val", 0.05, 0.5, d.val_frac, 0.05)
-    devices = ["auto", "cpu"] + (["cuda"] if torch.cuda.is_available() else [])
-    device = c3.selectbox("Zařízení", devices, help="auto = GPU, pokud je k dispozici")
+    train_frac = c1.slider("Podíl train", 0.1, 0.9, saved["train_frac"], 0.05)
+    val_frac = c2.slider("Podíl val", 0.05, 0.5, saved["val_frac"], 0.05)
+    device = c3.selectbox(
+        "Zařízení", devices, index=option_index(devices, saved["device"]), help="auto = GPU, pokud je k dispozici"
+    )
     submitted = st.form_submit_button("Spustit trénink", type="primary")
 
+c1, c2 = st.columns([3, 1])
+c1.caption(
+    "Hodnoty stačí změnit, Enter není potřeba – **Spustit trénink** převezme a uloží všechna pole formuláře. "
+    f"Parametry se pamatují mezi spuštěními v `{rel(settings_path(SETTINGS))}`."
+)
+if c2.button("Obnovit výchozí parametry", width="stretch"):
+    reset_settings(SETTINGS)
+    st.rerun()
+
 if submitted:
+    save_settings(
+        SETTINGS,
+        {
+            "symbol": symbol, "max_bars": int(max_bars), "features": list(features), "extra": extra,
+            "window": int(window), "horizon": int(horizon), "target": target, "loss": loss, "cost": float(cost),
+            "kind": kind, "hidden": int(hidden), "layers": int(layers), "dropout": float(dropout), "heads": int(heads),
+            "epochs": int(epochs), "batch": int(batch), "lr": float(lr), "weight_decay": float(wd),
+            "patience": int(patience), "seed": int(seed), "train_frac": float(train_frac), "val_frac": float(val_frac),
+            "device": device,
+        },
+    )  # fmt: skip
     specs = list(features) + [s.strip() for s in extra.split(",") if s.strip()]
     cfg = TrainConfig(
         symbol_file=str(files[names.index(symbol)]), features=specs, window=int(window), horizon=int(horizon),

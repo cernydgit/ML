@@ -31,6 +31,8 @@ def _coerce(value: Any, default: Any) -> Any:
         return default
     if isinstance(default, str):
         return value if isinstance(value, str) else default
+    if isinstance(default, list):
+        return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else default
     return value
 
 

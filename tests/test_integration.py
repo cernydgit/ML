@@ -142,6 +142,15 @@ def test_streamlit_pages_generate_train_backtest(isolated_home):
     assert (models_dir() / "web" / "model.pt").exists()
     assert any("Model uložen" in s.value for s in tr.success)
 
+    # nastavení tréninku se uložilo a nové spuštění stránky ho načte (název modelu se neukládá)
+    again = AppTest.from_file(str(APP / "pages" / "2_train.py"), default_timeout=120)
+    again.run()
+    assert not again.exception
+    assert _widget(again.multiselect, "Featury").value == FAST_FEATURES
+    assert _widget(again.number_input, "Max. epoch").value == 2
+    assert _widget(again.selectbox, "Zařízení").value == "cpu"
+    assert _widget(again.text_input, "Název modelu (prázdné = automaticky)").value == ""
+
     bt = AppTest.from_file(str(APP / "pages" / "3_backtest.py"), default_timeout=120)
     bt.run()
     assert not bt.exception
