@@ -133,11 +133,14 @@ def test_chart_payload_uses_unix_seconds_and_marks_events(small_bars):
         panes=[Pane("eq", [Series("eq", np.zeros(len(df)), kind="histogram")])],
         trades=trades,
         events=[(df.index[100], "VAL", "#f00")],
+        segments=[(0, 100, "TRAIN", "#00f"), (100, 100, "prázdná", "#0f0"), (100, 300, "VAL", "#f00")],
     )
     d = _payload(html)
     assert d["time"][0] == int(df.index[0].timestamp())  # sekundy, ne µs/ns (pandas 3)
     assert d["time"][1] - d["time"][0] == 15 * 60
     assert d["events"][0][0] == d["time"][100]
+    assert d["segments"] == [[0, 100, "TRAIN", "#00f"], [100, 300, "VAL", "#f00"]]  # prázdná část vypadne
+    assert html.index("class SegmentsPrimitive") < html.index("new SegmentsPrimitive")  # třída až po použití = chyba JS
     assert d["trades"][0][0] == d["time"][10] and d["trades"][0][2] == d["time"][20]
     assert d["overlays"][0]["values"][:5] == [None] * 5
     assert "lightweight-charts@5" in html

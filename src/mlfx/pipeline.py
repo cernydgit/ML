@@ -153,17 +153,14 @@ def backtest_chart_html(run: BacktestRun, jma_periods=(5, 50, 500), title: str =
         110,
         price_lines=[thr, -thr] if thr > 0 else [],
     )
-    events = []
-    if 0 < splits.train_end < len(df):
-        events.append((df.index[splits.train_end], "VAL", SEGMENT_COLORS["val"]))
-    if 0 < splits.val_end < len(df):
-        events.append((df.index[splits.val_end], "TEST (out of sample)", SEGMENT_COLORS["test"]))
+    labels = {"train": "TRAIN (in-sample)", "val": "VAL (validace)", "test": "TEST (out of sample)"}
+    segments = [(*splits.bounds(part), labels[part], SEGMENT_COLORS[part]) for part in ("train", "val", "test")]
     return price_chart_html(
         df,
         overlays=jma_overlays(df, list(jma_periods), 0.0, run.digits),
         panes=[Pane("Equity (pips)", eq_series, 150), signal_pane],
         trades=run.result.trades,
-        events=events,
+        segments=segments,
         digits=run.digits,
         title=title,
     )
