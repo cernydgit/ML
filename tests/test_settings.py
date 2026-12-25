@@ -52,6 +52,8 @@ def test_generate_page_remembers_parameters(isolated_home):
     _widget(at.number_input, "Délka (roky)").set_value(0.2)
     _widget(at.number_input, "Seed (−1 = náhodný)").set_value(-1)
     _widget(at.checkbox, "Denní sezónnost (Asie/Londýn/NY)").uncheck()
+    _widget(at.number_input, "Min. délka trendu (svíček)").set_value(20)
+    _widget(at.number_input, "Max. délka trendu (svíček)").set_value(90)
     _widget(at.button, "Vygenerovat a uložit").click()
     at.run()
     assert not at.exception, at.exception
@@ -61,6 +63,7 @@ def test_generate_page_remembers_parameters(isolated_home):
     saved = json.loads(settings_path("generate").read_text(encoding="utf-8"))
     assert (saved["symbol"], saved["years"], saved["seed"], saved["intraday_seasonality"]) == ("KEEP", 0.2, None, False)
     assert saved["jma_periods"] == "10, 100"
+    assert (saved["trend_min_bars"], saved["trend_max_bars"]) == (20, 90)
 
     fresh = AppTest.from_file(str(APP / "pages" / "1_generate.py"), default_timeout=120)  # nové spuštění
     fresh.run()
@@ -70,8 +73,32 @@ def test_generate_page_remembers_parameters(isolated_home):
     assert _widget(fresh.number_input, "Seed (−1 = náhodný)").value == -1
     assert _widget(fresh.checkbox, "Denní sezónnost (Asie/Londýn/NY)").value is False
     assert _widget(fresh.text_input, "JMA periody v grafu").value == "10, 100"
+    assert _widget(fresh.number_input, "Max. délka trendu (svíček)").value == 90
 
     _widget(fresh.button, "Obnovit výchozí parametry").click()
     fresh.run()
     assert _widget(fresh.text_input, "Symbol").value == "SYNTH"
     assert not settings_path("generate").exists()
+
+
+def test_generate_page_rejects_max_below_min(isolated_home):
+    # starý soubor s nastavením (trend_mean_bars) se načte bez chyby, neznámý klíč se ignoruje
+    save_settings("generate", {"years": 0.2, "trend_mean_bars": 200.0})
+    at = AppTest.from_file(str(APP / "pages" / "1_generate.py"), default_timeout=120)
+    at.run()
+    assert not at.exception
+    assert _widget(at.number_input, "Min. délka trendu (svíček)").value == GeneratorConfig().trend_min_bars
+    _widget(at.number_input, "Min. délka trendu (svíček)").set_value(100)
+    _widget(at.number_input, "Max. délka trendu (svíček)").set_value(50)
+    _widget(at.button, "Vygenerovat a uložit").click()
+    at.run()
+    assert any("Max. délka trendu" in e.value for e in at.error)
+    assert not at.success
+
+
+def test_every_generator_parameter_has_tooltip(isolated_home):
+    at = AppTest.from_file(str(APP / "pages" / "1_generate.py"), default_timeout=120)
+    at.run()
+    widgets = [*at.text_input, *at.number_input, *at.date_input, *at.selectbox, *at.slider, *at.checkbox]
+    assert len(widgets) >= 14
+    assert [w.label for w in widgets if not w.help] == []

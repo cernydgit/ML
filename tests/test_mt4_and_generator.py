@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mlfx.generator import GeneratorConfig, generate_ohlcv, trading_calendar
+from mlfx.generator import GeneratorConfig, _regime_drift, generate_ohlcv, trading_calendar
 from mlfx.mt4 import infer_digits, parse_symbol_filename, pip_size, read_mt4_csv, write_mt4_csv
 from tests.conftest import REAL_DATA
 
@@ -116,3 +116,28 @@ def test_intraday_seasonality_in_volume_and_volatility():
     vol = np.log(df["close"]).diff().groupby(df.index.hour).std()
     assert by_hour["volume"].mean()[17] > 2 * by_hour["volume"].mean()[0]
     assert vol[17] > 2 * vol[6]
+
+
+def test_regime_lengths_stay_within_min_and_max():
+    drift = _regime_drift(20_000, 30, 80, np.random.default_rng(1))
+    change = np.flatnonzero(np.diff(drift) != 0) + 1
+    lengths = np.diff(np.concatenate([[0], change]))  # poslední (useknutý) úsek se nepočítá
+    assert lengths.min() >= 30 and lengths.max() <= 80
+    assert lengths.min() < 40 and lengths.max() > 70  # rozsah je opravdu využitý
+
+
+def test_fixed_regime_length_when_min_equals_max():
+    drift = _regime_drift(1_000, 25, 25, np.random.default_rng(2))
+    change = np.flatnonzero(np.diff(drift) != 0) + 1
+    assert set(np.diff(np.concatenate([[0], change]))) == {25}
+
+
+@pytest.mark.parametrize("lo, hi", [(0, 10), (50, 10)])
+def test_invalid_trend_lengths_raise(lo, hi):
+    with pytest.raises(ValueError, match="Délka trendu"):
+        generate_ohlcv(GeneratorConfig(years=0.05, trend_min_bars=lo, trend_max_bars=hi))
+
+
+def test_zero_volatility_is_rejected():
+    with pytest.raises(ValueError, match="volatilita"):
+        generate_ohlcv(GeneratorConfig(years=0.05, annual_volatility=0.0))

@@ -4,7 +4,8 @@ Model ceny (log-cena, simulovaná po minutových krocích a agregovaná do sví�
 
 * **obchodní kalendář** jako u MT4 brokera s časem GMT+2/3: pondělí 00:00 – pátek 23:45,
   víkendy a volitelně 25. 12. a 1. 1. chybí,
-* **trendové režimy** (zigzag): náhodně dlouhé úseky s konstantním driftem – to je
+* **trendové režimy** (zigzag): úseky s konstantním driftem, jejichž délka je rovnoměrně
+  náhodná mezi ``trend_min_bars`` a ``trend_max_bars`` svíčkami – to je
   „signál“, který se může model naučit,
 * **shlukování volatility**: AR(1) proces v log-volatilitě (podobně jako GARCH),
 * **denní sezónnost** volatility a tick volume podle hodin (profil změřený na reálném
@@ -46,12 +47,15 @@ class GeneratorConfig:
     start_price: float = 1.10
     digits: int = 5
     annual_volatility: float = 0.075
+    """Roční volatilita = směrodatná odchylka ročních log-výnosů (0.075 = 7,5 %, typicky EURUSD)."""
     vol_persistence: float = 0.995
     """Autokorelace log-volatility mezi svíčkami (0 = žádné shlukování)."""
     vol_of_vol: float = 0.06
     """Směrodatná odchylka šoku log-volatility za svíčku."""
-    trend_mean_bars: float = 200.0
-    """Průměrná délka trendového režimu ve svíčkách."""
+    trend_min_bars: int = 50
+    """Minimální délka trendového režimu ve svíčkách."""
+    trend_max_bars: int = 350
+    """Maximální délka trendového režimu ve svíčkách (délka je rovnoměrně náhodná v [min, max])."""
     trend_strength: float = 0.05
     """Drift režimu jako násobek směrodatné odchylky svíčky (0 = čistá náhodná procházka)."""
     intraday_seasonality: bool = True
@@ -95,13 +99,15 @@ def _ar1(shocks: np.ndarray, phi: float) -> np.ndarray:
     return out
 
 
-def _regime_drift(n: int, mean_len: float, rng: np.random.Generator) -> np.ndarray:
-    """Po částech konstantní drift ~ N(0, 1) s geometricky rozdělenou délkou úseků."""
+def _regime_drift(n: int, min_len: int, max_len: int, rng: np.random.Generator) -> np.ndarray:
+    """Po částech konstantní drift ~ N(0, 1); délka úseků je rovnoměrně náhodná v [min_len, max_len]."""
+    min_len, max_len = int(min_len), int(max_len)
+    if min_len < 1 or max_len < min_len:
+        raise ValueError(f"Délka trendu musí splňovat 1 ≤ min ≤ max (min={min_len}, max={max_len}).")
     drift = np.empty(n)
     pos = 0
-    p = 1.0 / max(mean_len, 1.0)
     while pos < n:
-        length = int(rng.geometric(p))
+        length = int(rng.integers(min_len, max_len + 1))
         drift[pos : pos + length] = rng.standard_normal()
         pos += length
     return drift
@@ -112,6 +118,8 @@ def generate_ohlcv(cfg: GeneratorConfig | None = None) -> pd.DataFrame:
     cfg = cfg or GeneratorConfig()
     rng = np.random.default_rng(cfg.seed)
     time = trading_calendar(cfg.start, cfg.years, cfg.timeframe_minutes, cfg.skip_holidays)
+    if cfg.annual_volatility <= 0:
+        raise ValueError("Roční volatilita musí být kladná.")
     n = len(time)
     if n < 2:
         raise ValueError("Příliš krátké období – vznikly méně než 2 svíčky.")
@@ -132,7 +140,7 @@ def generate_ohlcv(cfg: GeneratorConfig | None = None) -> pd.DataFrame:
     vol_factor /= np.sqrt(np.mean(vol_factor**2))
     sigma = bar_sigma * season * vol_factor  # směrodatná odchylka log-výnosu každé svíčky
 
-    drift = _regime_drift(n, cfg.trend_mean_bars, rng) * cfg.trend_strength * bar_sigma
+    drift = _regime_drift(n, cfg.trend_min_bars, cfg.trend_max_bars, rng) * cfg.trend_strength * bar_sigma
 
     k = max(int(cfg.substeps), 1)
     steps = drift[:, None] / k + (sigma / np.sqrt(k))[:, None] * rng.standard_normal((n, k))

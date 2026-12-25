@@ -34,16 +34,43 @@ defaults = GeneratorConfig.from_dict(saved)
 with st.form("generate"):
     c1, c2, c3, c4 = st.columns(4)
     symbol = c1.text_input("Symbol", saved["symbol"], help="Název souboru bude <symbol><timeframe>.csv")
-    start = c2.date_input("Začátek", date.fromisoformat(defaults.start))
-    years = c3.number_input("Délka (roky)", 0.1, 30.0, defaults.years, 0.5)
+    start = c2.date_input(
+        "Začátek", date.fromisoformat(defaults.start),
+        help="Datum první svíčky. Svíčky se tvoří jen v obchodní dny Po 00:00 – Pá 23:59 (čas brokera, "
+        "jako u MT4); víkendy chybí.",
+    )  # fmt: skip
+    years = c3.number_input(
+        "Délka (roky)", 0.1, 30.0, defaults.years, 0.5,
+        help="Jak dlouhé období se vygeneruje. 5 let M15 ≈ 125 000 svíček.",
+    )  # fmt: skip
     tf_index = TIMEFRAMES.index(defaults.timeframe_minutes) if defaults.timeframe_minutes in TIMEFRAMES else 2
-    timeframe = c4.selectbox("Timeframe (min)", TIMEFRAMES, index=tf_index)
+    timeframe = c4.selectbox(
+        "Timeframe (min)", TIMEFRAMES, index=tf_index,
+        help="Délka jedné svíčky v minutách (15 = M15, 60 = H1, 1440 = D1). Volatilita svíčky se podle "
+        "toho přepočítá, aby roční volatilita zůstala stejná.",
+    )  # fmt: skip
 
     c1, c2, c3, c4 = st.columns(4)
-    start_price = c1.number_input("Počáteční cena", 0.0001, 100000.0, defaults.start_price, format="%.5f")
-    digits = c2.number_input("Desetinná místa", 0, 6, defaults.digits)
-    vol = c3.number_input("Roční volatilita %", 0.5, 100.0, defaults.annual_volatility * 100, 0.5)
-    seed = c4.number_input("Seed (−1 = náhodný)", -1, 10**9, -1 if defaults.seed is None else defaults.seed)
+    start_price = c1.number_input(
+        "Počáteční cena", 0.0001, 100000.0, defaults.start_price, format="%.5f",
+        help="Open první svíčky. Dál se cena vyvíjí náhodně (log-cena, takže nikdy neklesne pod nulu).",
+    )  # fmt: skip
+    digits = c2.number_input(
+        "Desetinná místa", 0, 6, defaults.digits,
+        help="Na kolik desetinných míst se ceny zaokrouhlí (EURUSD 5, USDJPY 3, indexy 1–2). Určuje "
+        "i velikost pipu pro spread v backtestu.",
+    )  # fmt: skip
+    vol = c3.number_input(
+        "Roční volatilita %", 0.01, 200.0, defaults.annual_volatility * 100, 0.5,
+        help="Směrodatná odchylka ročního log-výnosu, tj. o kolik % se cena za rok typicky pohne (±1σ). "
+        "Na svíčku se přepočítá dělením √(počet svíček za rok): 7,5 % na M15 ≈ 0,047 % ≈ 5 pipů. "
+        "Orientačně: EURUSD 6–9 %, GBPJPY 10–12 %, akciové indexy 15–20 %, zlato 15 %, krypto 50–80 %.",
+    )  # fmt: skip
+    seed = c4.number_input(
+        "Seed (−1 = náhodný)", -1, 10**9, -1 if defaults.seed is None else defaults.seed,
+        help="Počáteční hodnota generátoru náhodných čísel. Stejný seed a parametry dají vždy stejná data; "
+        "−1 = pokaždé jiná.",
+    )  # fmt: skip
 
     with st.expander("Model trhu – trendy, volatilita, sezónnost"):
         c1, c2, c3 = st.columns(3)
@@ -52,13 +79,42 @@ with st.form("generate"):
             help="Drift trendového režimu jako násobek odchylky svíčky. 0 = čistá náhodná procházka "
             "(model by neměl nic najít).",
         )  # fmt: skip
-        trend_mean = c2.number_input("Průměrná délka trendu (svíček)", 2.0, 100000.0, defaults.trend_mean_bars, 10.0)
-        gap = c3.number_input("Víkendový gap (σ svíčky)", 0.0, 50.0, defaults.weekend_gap_sigma, 0.5)
+        trend_min = c2.number_input(
+            "Min. délka trendu (svíček)", 1, 1_000_000, int(defaults.trend_min_bars), 10,
+            help="Nejkratší trendový režim. Cena se skládá z úseků s konstantním driftem (nahoru/dolů, "
+            "náhodná síla); délka každého úseku je rovnoměrně náhodná mezi min. a max.",
+        )  # fmt: skip
+        trend_max = c3.number_input(
+            "Max. délka trendu (svíček)", 1, 1_000_000, int(defaults.trend_max_bars), 10,
+            help="Nejdelší trendový režim. Musí být ≥ min. délce; min = max dá úseky pevné délky.",
+        )  # fmt: skip
         c1, c2, c3 = st.columns(3)
-        persistence = c1.slider("Shlukování volatility (persistence)", 0.0, 0.999, defaults.vol_persistence, 0.001)
-        vov = c2.number_input("Volatilita volatility", 0.0, 1.0, defaults.vol_of_vol, 0.01)
-        seasonal = c3.checkbox("Denní sezónnost (Asie/Londýn/NY)", defaults.intraday_seasonality)
-        holidays = c3.checkbox("Vynechat 25. 12. a 1. 1.", defaults.skip_holidays)
+        persistence = c1.slider(
+            "Shlukování volatility (persistence)", 0.0, 0.999, defaults.vol_persistence, 0.001,
+            help="Jak dlouho přetrvávají klidná a divoká období (autokorelace log-volatility mezi svíčkami). "
+            "0 = volatilita se mění svíčku od svíčky nezávisle, 0,995 ≈ období trvají stovky svíček.",
+        )  # fmt: skip
+        vov = c2.number_input(
+            "Volatilita volatility", 0.0, 1.0, defaults.vol_of_vol, 0.01,
+            help="Jak silně volatilita kolísá (šok log-volatility za svíčku). 0 = konstantní volatilita; "
+            "vyšší = výraznější rozdíl mezi klidnými a divokými obdobími. Průměrná volatilita zůstává "
+            "rovna roční volatilitě výše.",
+        )  # fmt: skip
+        gap = c3.number_input(
+            "Víkendový gap (σ svíčky)", 0.0, 50.0, defaults.weekend_gap_sigma, 0.5,
+            help="Typická velikost skoku ceny mezi pátečním close a pondělním open v násobcích odchylky "
+            "jedné svíčky. 0 = bez gapů.",
+        )  # fmt: skip
+        c1, c2, c3 = st.columns(3)
+        seasonal = c1.checkbox(
+            "Denní sezónnost (Asie/Londýn/NY)", defaults.intraday_seasonality,
+            help="Volatilita a tick volume se mění podle hodiny dne podle profilu změřeného na reálném "
+            "EURUSD: klidná asijská noc, živý Londýn a otevření New Yorku.",
+        )  # fmt: skip
+        holidays = c2.checkbox(
+            "Vynechat 25. 12. a 1. 1.", defaults.skip_holidays,
+            help="Na Vánoce a Nový rok se jako u brokerů neobchoduje, takže tyto dny v datech chybí.",
+        )  # fmt: skip
 
     submitted = st.form_submit_button("Vygenerovat a uložit", type="primary")
 
@@ -68,11 +124,16 @@ if c2.button("Obnovit výchozí parametry", width="stretch"):
     reset_settings(SETTINGS)
     st.rerun()
 
+if submitted and trend_max < trend_min:
+    st.error("Max. délka trendu musí být větší nebo rovna min. délce.")
+    submitted = False
+
 if submitted:
     cfg = GeneratorConfig(
         start=str(start), years=float(years), timeframe_minutes=int(timeframe), start_price=float(start_price),
         digits=int(digits), annual_volatility=vol / 100, vol_persistence=float(persistence), vol_of_vol=float(vov),
-        trend_mean_bars=float(trend_mean), trend_strength=float(trend_strength), intraday_seasonality=seasonal,
+        trend_min_bars=int(trend_min), trend_max_bars=int(trend_max), trend_strength=float(trend_strength),
+        intraday_seasonality=seasonal,
         weekend_gap_sigma=float(gap), skip_holidays=holidays, seed=None if seed < 0 else int(seed),
     )  # fmt: skip
     saved = {**saved, **cfg.to_dict(), "symbol": symbol}
@@ -93,8 +154,14 @@ names = [rel(f) for f in files]
 index = default_symbol_index(names, current)
 c1, c2, c3 = st.columns([3, 2, 1])
 chosen = c1.selectbox("Zobrazit soubor", names, index=index, help="Můžeš zobrazit i reálná data z MetaTraderu.")
-jma_text = c2.text_input("JMA periody v grafu", saved["jma_periods"])
-jma_phase = c3.number_input("JMA fáze", -100, 100, saved["jma_phase"])
+jma_text = c2.text_input(
+    "JMA periody v grafu", saved["jma_periods"],
+    help="Periody klouzavých průměrů JMA (Jurik) zobrazených v grafu, oddělené čárkou.",
+)  # fmt: skip
+jma_phase = c3.number_input(
+    "JMA fáze", -100, 100, saved["jma_phase"],
+    help="Fáze JMA: záporná = hladší a pomalejší, kladná = rychlejší s možným překmitem, 0 = vyvážené.",
+)  # fmt: skip
 if (jma_text, jma_phase) != (saved["jma_periods"], saved["jma_phase"]):
     saved = {**saved, "jma_periods": jma_text, "jma_phase": int(jma_phase)}
     save_settings(SETTINGS, saved)
